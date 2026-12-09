@@ -11,7 +11,7 @@ class ResetUserPasswordCommand extends Command
     /**
      * The name and signature of the console command.
      */
-    protected $signature = 'user:reset-password {email : Email pengguna} {password=password123 : Kata sandi baru}';
+    protected $signature = 'user:reset-password {email : Email pengguna} {password? : Kata sandi baru}';
 
     /**
      * The console command description.
@@ -23,8 +23,18 @@ class ResetUserPasswordCommand extends Command
      */
     public function handle(): int
     {
+        if (app()->isProduction()) {
+            $this->error('Perintah ini dilarang dijalankan pada lingkungan production.');
+            return Command::FAILURE;
+        }
+
         $email = $this->argument('email');
-        $password = $this->argument('password');
+        $password = $this->argument('password') ?: $this->secret('Masukkan kata sandi baru (minimal 8 karakter)');
+
+        if (empty($password) || strlen((string) $password) < 8) {
+            $this->error('Kata sandi baru minimal 8 karakter.');
+            return Command::FAILURE;
+        }
 
         $user = User::where('email', $email)->first();
         if (!$user) {
@@ -34,8 +44,9 @@ class ResetUserPasswordCommand extends Command
 
         $user->password = Hash::make($password);
         $user->save();
+        $user->tokens()->delete();
 
-        $this->info("Berhasil! Kata sandi akun {$email} telah diubah menjadi: {$password}");
+        $this->info("Berhasil! Kata sandi akun {$email} telah diperbarui dan seluruh token aktif telah dicabut.");
         return Command::SUCCESS;
     }
 }

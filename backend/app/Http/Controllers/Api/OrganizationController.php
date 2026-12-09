@@ -5,32 +5,56 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Organization;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use App\Services\ActivityLogService;
+use App\Services\SecureFileUploadService;
+use App\Services\SecurityService;
+use Illuminate\Validation\ValidationException;
 
 class OrganizationController extends Controller
 {
     /**
-     * Tampilkan semua daftar organisasi
+     * Tampilkan daftar organisasi (Super Admin: semua; non-Super Admin: hanya organisasi sendiri)
      */
-    public function index()
+    public function index(Request $request)
     {
-        $organizations = Organization::with('periods')
-            ->withCount(['users', 'committees', 'posts', 'activities', 'announcements', 'media'])
-            ->latest()
-            ->get();
+        $user = $request->user();
+        if (!$user) {
+            abort(401, 'Unauthenticated.');
+        }
 
-        $organizations = $organizations->map(function ($org) {
+        $isSuperAdmin = $user->hasRole('Super Admin');
+        if (!$isSuperAdmin && !$user->can('organizations.view') && !$user->can('organizations.manage')) {
+            abort(403, 'Unauthorized. Anda tidak memiliki izin untuk melihat daftar organisasi.');
+        }
+
+        $query = Organization::with('periods')
+            ->withCount(['users', 'committees', 'posts', 'activities', 'announcements', 'media'])
+            ->latest();
+
+        if (!$isSuperAdmin) {
+            if (!$user->organization_id) {
+                abort(403, 'Unauthorized. Akun tidak terasosiasi dengan organisasi.');
+            }
+            $query->where('id', $user->organization_id);
+        }
+
+        $organizations = $query->get();
+
+        $organizations = $organizations->map(function ($org) use ($isSuperAdmin) {
             $org->current_period = $org->currentPeriod();
-            $adminUser = $org->users()->whereHas('roles', function ($q) {
-                $q->where('name', 'Admin Organisasi');
-            })->first();
-            $org->admin_user = $adminUser ? [
-                'id' => $adminUser->id,
-                'name' => $adminUser->name,
-                'email' => $adminUser->email,
-                'status' => $adminUser->status,
-            ] : null;
+            if ($isSuperAdmin) {
+                $adminUser = $org->users()->whereHas('roles', function ($q) {
+                    $q->where('name', 'Admin Organisasi');
+                })->first();
+                $org->admin_user = $adminUser ? [
+                    'id' => $adminUser->id,
+                    'name' => $adminUser->name,
+                    'email' => $adminUser->email,
+                    'status' => $adminUser->status,
+                ] : null;
+            }
             return $org;
         });
 
@@ -146,13 +170,33 @@ class OrganizationController extends Controller
         $organization = Organization::findOrFail($id);
 
         $request->validate([
-            'nama'        => 'sometimes|required|string|max:255',
-            'jenis'       => 'sometimes|required|in:HMPS,UKM,BEM',
-            'subdomain'   => 'sometimes|required|string|unique:organizations,subdomain,' . $id,
-            'warna_tema'  => 'nullable|string',
-            'logo'        => 'nullable|string',
-            'modul_aktif' => 'nullable|array',
+            'nama'           => 'sometimes|required|string|max:255',
+            'jenis'          => 'sometimes|required|in:HMPS,UKM,BEM,Senat,Lainnya',
+            'subdomain'      => 'sometimes|required|string|unique:organizations,subdomain,' . $id,
+            'warna_tema'     => ['nullable', 'string', 'regex:/^#[0-9a-fA-F]{3,8}$/'],
+            'logo'           => 'nullable|string',
+            'hero_image'     => 'nullable|string',
+            'email'          => 'nullable|email|max:255',
+            'telepon'        => 'nullable|string|max:50',
+            'alamat'         => 'nullable|string|max:500',
+            'modul_aktif'    => 'nullable|array',
+            'label_menu'     => 'nullable|array',
+            'media_sosial'   => 'nullable|array',
+            'ga_tracking_id' => ['nullable', 'string', 'max:50', 'regex:' . SecurityService::GA_TRACKING_ID_REGEX],
+        ], [
+            'ga_tracking_id.regex' => 'Format Google Analytics Tracking ID tidak valid (gunakan format G-XXXXXXXXXX atau UA-XXXX-X).',
+            'warna_tema.regex'     => 'Format warna tema harus berupa kode hex valid (contoh: #00346F).',
         ]);
+
+        if ($request->has('media_sosial') && is_array($request->media_sosial)) {
+            foreach ($request->media_sosial as $platform => $val) {
+                if (is_string($val) && !SecurityService::isSafeUrlOrHandle($val)) {
+                    throw ValidationException::withMessages([
+                        "media_sosial.{$platform}" => ['URL atau handle media sosial mengandung skema berbahaya dan ditolak.'],
+                    ]);
+                }
+            }
+        }
 
         $updateData = [
             'jenis'       => $request->jenis ?? $organization->jenis,
@@ -161,10 +205,24 @@ class OrganizationController extends Controller
         ];
 
         if ($request->has('logo')) {
-            $updateData['logo'] = $request->logo;
+            $incomingLogo = $request->logo;
+            if ($incomingLogo === null || $incomingLogo === '') {
+                $updateData['logo'] = null;
+            } elseif ($this->isAcceptableImageReference($incomingLogo, $organization->logo, 'organizations/logos')) {
+                $updateData['logo'] = $incomingLogo;
+            } else {
+                abort(422, 'Path logo organisasi tidak valid. Gunakan endpoint unggah logo.');
+            }
         }
         if ($request->has('hero_image')) {
-            $updateData['hero_image'] = $request->hero_image;
+            $incomingHero = $request->hero_image;
+            if ($incomingHero === null || $incomingHero === '') {
+                $updateData['hero_image'] = null;
+            } elseif ($this->isAcceptableImageReference($incomingHero, $organization->hero_image, 'organizations/heroes')) {
+                $updateData['hero_image'] = $incomingHero;
+            } else {
+                abort(422, 'Path gambar hero tidak valid. Gunakan endpoint unggah hero.');
+            }
         }
         if ($request->has('email')) {
             $updateData['email'] = $request->email;
@@ -219,23 +277,26 @@ class OrganizationController extends Controller
         $organization = Organization::findOrFail($id);
 
         $request->validate([
-            'logo' => 'required|file|mimes:jpeg,jpg,png,webp,avif,svg|max:5120',
+            'logo' => 'required|file|mimes:jpeg,jpg,png,webp,gif|max:5120',
         ], [
             'logo.required' => 'Berkas logo wajib dipilih.',
-            'logo.mimes' => 'Format logo harus berupa JPEG, JPG, PNG, WEBP, AVIF, atau SVG.',
+            'logo.mimes' => 'Format logo harus berupa JPEG, JPG, PNG, WEBP, atau GIF (SVG tidak diizinkan demi keamanan).',
             'logo.max' => 'Ukuran berkas logo maksimal 5MB.',
         ]);
 
         $oldLogo = $organization->logo;
-        $path = $request->file('logo')->store('organizations/logos', 'public');
-        $logoUrl = '/storage/' . $path;
+        $stored = SecureFileUploadService::storeSafeRasterImage(
+            $request->file('logo'),
+            'organizations/logos',
+            'logo',
+            SecureFileUploadService::MAX_IMAGE_BYTES,
+            1024
+        );
+        $logoUrl = '/storage/' . $stored['path'];
 
         $organization->update(['logo' => $logoUrl]);
 
-        if ($oldLogo && str_starts_with($oldLogo, '/storage/organizations/logos/')) {
-            $oldPath = str_replace('/storage/', '', $oldLogo);
-            Storage::disk('public')->delete($oldPath);
-        }
+        SecureFileUploadService::safeDeleteDiskPath($oldLogo, 'organizations/logos', 'public');
 
         ActivityLogService::log('update', 'organizations', 'Mengunggah logo baru organisasi: ' . $organization->nama, $organization);
 
@@ -264,23 +325,26 @@ class OrganizationController extends Controller
         $organization = Organization::findOrFail($id);
 
         $request->validate([
-            'hero_image' => 'required|file|mimes:jpeg,jpg,png,webp,avif|max:10240',
+            'hero_image' => 'required|file|mimes:jpeg,jpg,png,webp,gif|max:10240',
         ], [
             'hero_image.required' => 'Berkas foto hero wajib dipilih.',
-            'hero_image.mimes' => 'Format foto hero harus berupa JPG, JPEG, PNG, WEBP, atau AVIF.',
+            'hero_image.mimes' => 'Format foto hero harus berupa JPG, JPEG, PNG, WEBP, atau GIF.',
             'hero_image.max' => 'Ukuran berkas foto hero maksimal 10MB.',
         ]);
 
         $oldHero = $organization->hero_image;
-        $path = $request->file('hero_image')->store('organizations/heroes', 'public');
-        $heroUrl = '/storage/' . $path;
+        $stored = SecureFileUploadService::storeSafeRasterImage(
+            $request->file('hero_image'),
+            'organizations/heroes',
+            'hero_image',
+            SecureFileUploadService::MAX_HERO_BYTES,
+            1920
+        );
+        $heroUrl = '/storage/' . $stored['path'];
 
         $organization->update(['hero_image' => $heroUrl]);
 
-        if ($oldHero && str_starts_with($oldHero, '/storage/organizations/heroes/')) {
-            $oldPath = str_replace('/storage/', '', $oldHero);
-            Storage::disk('public')->delete($oldPath);
-        }
+        SecureFileUploadService::safeDeleteDiskPath($oldHero, 'organizations/heroes', 'public');
 
         ActivityLogService::log('update', 'organizations', 'Mengunggah foto hero baru organisasi: ' . $organization->nama, $organization);
 
@@ -309,10 +373,7 @@ class OrganizationController extends Controller
         $organization = Organization::findOrFail($id);
 
         $oldHero = $organization->hero_image;
-        if ($oldHero && str_starts_with($oldHero, '/storage/organizations/heroes/')) {
-            $oldPath = str_replace('/storage/', '', $oldHero);
-            Storage::disk('public')->delete($oldPath);
-        }
+        SecureFileUploadService::safeDeleteDiskPath($oldHero, 'organizations/heroes', 'public');
 
         $organization->update(['hero_image' => null]);
 
@@ -326,6 +387,23 @@ class OrganizationController extends Controller
         ]);
     }
 
+    /**
+     * Referensi gambar hanya boleh: nilai lama, path storage aman di direktori yang benar,
+     * atau URL absolut http(s) eksternal (tidak pernah dihapus dari disk lokal).
+     */
+    private function isAcceptableImageReference(string $value, ?string $current, string $prefix): bool
+    {
+        if ($value === $current || SecureFileUploadService::extractSafeRelativePath($value, $prefix) !== null) {
+            return true;
+        }
+
+        $scheme = strtolower((string) parse_url($value, PHP_URL_SCHEME));
+
+        return in_array($scheme, ['http', 'https'], true)
+            && filter_var($value, FILTER_VALIDATE_URL) !== false
+            && !str_contains($value, '..');
+    }
+
     public function destroy($id)
     {
         if (!auth()->user()->hasRole('Super Admin')) {
@@ -333,9 +411,28 @@ class OrganizationController extends Controller
         }
 
         $organization = Organization::findOrFail($id);
-        $organization->delete();
 
-        ActivityLogService::log('delete', 'organizations', 'Menghapus organisasi: ' . $organization->nama, clone $organization);
+        // FK organization_periods ON DELETE RESTRICT: tolak terkontrol alih-alih crash 500.
+        if ($organization->periods()->exists()) {
+            return response()->json([
+                'status'  => 'error',
+                'message' => 'Organisasi tidak dapat dihapus karena masih memiliki riwayat periode kepengurusan. Nonaktifkan organisasi sebagai gantinya.',
+            ], 422);
+        }
+
+        $logo = $organization->logo;
+        $hero = $organization->hero_image;
+        $snapshot = clone $organization;
+
+        DB::transaction(function () use ($organization) {
+            DB::table('page_views')->where('organization_id', $organization->id)->delete();
+            $organization->delete();
+        });
+
+        SecureFileUploadService::safeDeleteDiskPath($logo, 'organizations/logos', 'public');
+        SecureFileUploadService::safeDeleteDiskPath($hero, 'organizations/heroes', 'public');
+
+        ActivityLogService::log('delete', 'organizations', 'Menghapus organisasi: ' . $snapshot->nama, $snapshot);
 
         return response()->json([
             'status'  => 'success',

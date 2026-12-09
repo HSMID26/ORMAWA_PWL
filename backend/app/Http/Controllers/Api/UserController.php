@@ -163,19 +163,16 @@ class UserController extends Controller
 
         $targetUser = User::with('roles')->findOrFail($id);
 
-        // 1. Tenant Isolation & Protection Checks
-        if ($authUser->hasRole('Admin Organisasi')) {
-            // Must belong to the exact same organization
-            if ((int)$targetUser->organization_id !== (int)$authUser->organization_id) {
+        // 1. Tenant Isolation & Protection Checks (applies to ALL non-Super Admin roles holding users.manage)
+        if (!$authUser->hasRole('Super Admin')) {
+            if (!$authUser->organization_id || (int)$targetUser->organization_id !== (int)$authUser->organization_id) {
                 abort(403, 'Unauthorized. Anda tidak dapat mengedit pengguna di luar organisasi Anda.');
             }
 
-            // Cannot edit Super Admin accounts under any circumstance
             if ($targetUser->hasRole('Super Admin')) {
                 abort(403, 'Unauthorized. Anda tidak dapat mengedit akun Super Admin.');
             }
 
-            // Cannot edit OTHER Admin Organisasi accounts in the organization
             if ($targetUser->hasRole('Admin Organisasi') && $targetUser->id !== $authUser->id) {
                 abort(403, 'Unauthorized. Anda tidak dapat mengedit akun Admin Organisasi lain.');
             }
@@ -184,10 +181,13 @@ class UserController extends Controller
         $targetIsAdminOrg = $targetUser->hasRole('Admin Organisasi');
         $targetIsSuperAdmin = $targetUser->hasRole('Super Admin');
 
-        // 2. Role Mutation Authorization: Admin Organisasi cannot change the role of an Admin Organisasi (including self)
-        if ($authUser->hasRole('Admin Organisasi') && $targetIsAdminOrg && $request->has('role')) {
-            if ($request->role !== 'Admin Organisasi') {
+        // 2. Role Mutation Authorization: Non-Super Admin cannot elevate to Super Admin / Admin Organisasi or demote Admin Organisasi
+        if (!$authUser->hasRole('Super Admin') && $request->has('role')) {
+            if ($targetIsAdminOrg && $request->role !== 'Admin Organisasi') {
                 abort(403, 'Unauthorized. Peran Admin Organisasi tidak dapat diubah.');
+            }
+            if (!$targetIsAdminOrg && !in_array($request->role, ['Editor', 'Kontributor'], true)) {
+                abort(403, 'Unauthorized. Anda tidak memiliki izin untuk menetapkan peran tersebut.');
             }
         }
 
@@ -257,13 +257,8 @@ class UserController extends Controller
         if ($request->has('role') && !empty($request->role)) {
             if ($authUser->hasRole('Super Admin')) {
                 $targetUser->syncRoles([$request->role]);
-            } elseif ($authUser->hasRole('Admin Organisasi')) {
-                // Admin Organisasi can ONLY change roles between Editor and Kontributor on non-Admin-Org targets
-                if (!$targetIsAdminOrg && !$targetIsSuperAdmin) {
-                    if (in_array($request->role, ['Editor', 'Kontributor'], true)) {
-                        $targetUser->syncRoles([$request->role]);
-                    }
-                }
+            } elseif (!$targetIsAdminOrg && !$targetIsSuperAdmin && in_array($request->role, ['Editor', 'Kontributor'], true)) {
+                $targetUser->syncRoles([$request->role]);
             }
         }
 
@@ -307,8 +302,22 @@ class UserController extends Controller
 
         $targetUser = User::with('roles')->findOrFail($id);
 
+        if ($targetUser->id === $authUser->id) {
+            return response()->json(['message' => 'Anda tidak dapat menghapus akun Anda sendiri.'], 422);
+        }
+
+        if ($targetUser->hasRole('Super Admin')) {
+            $otherSuperAdmins = User::whereHas('roles', function ($q) {
+                $q->where('name', 'Super Admin');
+            })->where('id', '!=', $targetUser->id)->count();
+
+            if ($otherSuperAdmins === 0) {
+                return response()->json(['message' => 'Tidak dapat menghapus satu-satunya Super Admin yang tersisa.'], 422);
+            }
+        }
+
         if (!$authUser->hasRole('Super Admin')) {
-            if ((int)$targetUser->organization_id !== (int)$authUser->organization_id || $targetUser->hasRole('Super Admin') || $targetUser->hasRole('Admin Organisasi') || $targetUser->id === $authUser->id) {
+            if (!$authUser->organization_id || (int)$targetUser->organization_id !== (int)$authUser->organization_id || $targetUser->hasRole('Super Admin') || $targetUser->hasRole('Admin Organisasi')) {
                 abort(403, 'Unauthorized. Anda hanya dapat menghapus Editor atau Kontributor di organisasi Anda.');
             }
         }
@@ -338,7 +347,12 @@ class UserController extends Controller
         $targetUser = User::with('roles')->findOrFail($id);
 
         if (!$authUser->hasRole('Super Admin')) {
-            if ((int)$targetUser->organization_id !== (int)$authUser->organization_id || $targetUser->hasRole('Super Admin')) {
+            if (
+                !$authUser->organization_id ||
+                (int)$targetUser->organization_id !== (int)$authUser->organization_id ||
+                $targetUser->hasRole('Super Admin') ||
+                ($targetUser->hasRole('Admin Organisasi') && $targetUser->id !== $authUser->id)
+            ) {
                 abort(403, 'Unauthorized.');
             }
         }
@@ -383,7 +397,12 @@ class UserController extends Controller
         }
 
         if (!$authUser->hasRole('Super Admin')) {
-            if ((int)$targetUser->organization_id !== (int)$authUser->organization_id || $targetUser->hasRole('Super Admin')) {
+            if (
+                !$authUser->organization_id ||
+                (int)$targetUser->organization_id !== (int)$authUser->organization_id ||
+                $targetUser->hasRole('Super Admin') ||
+                ($targetUser->hasRole('Admin Organisasi') && $targetUser->id !== $authUser->id)
+            ) {
                 abort(403, 'Unauthorized.');
             }
         }
@@ -426,16 +445,13 @@ class UserController extends Controller
 
         $targetUser = User::with('roles')->findOrFail($id);
 
-        if ($authUser->hasRole('Admin Organisasi')) {
-            // Cannot reset user of another organization
-            if ((int)$targetUser->organization_id !== (int)$authUser->organization_id) {
+        if (!$authUser->hasRole('Super Admin')) {
+            if (!$authUser->organization_id || (int)$targetUser->organization_id !== (int)$authUser->organization_id) {
                 abort(403, 'Unauthorized. Anda tidak dapat mereset password pengguna di luar organisasi Anda.');
             }
-            // Cannot reset Super Admin
             if ($targetUser->hasRole('Super Admin')) {
                 abort(403, 'Unauthorized. Anda tidak dapat mereset password Super Admin.');
             }
-            // Cannot reset other Admin Organisasi
             if ($targetUser->hasRole('Admin Organisasi') && $targetUser->id !== $authUser->id) {
                 abort(403, 'Unauthorized. Anda tidak dapat mereset password Admin Organisasi lain.');
             }

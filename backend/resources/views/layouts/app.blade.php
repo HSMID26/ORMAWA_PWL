@@ -15,17 +15,18 @@
         @vite(['resources/css/app.css', 'resources/js/app.js'])
 
         @php
-            $gaTrackingId = $organization->ga_tracking_id ?? ($setting->ga_tracking_id ?? Auth::user()?->organization?->ga_tracking_id ?? null);
+            $rawGaId = $organization->ga_tracking_id ?? ($setting->ga_tracking_id ?? Auth::user()?->organization?->ga_tracking_id ?? null);
+            $gaTrackingId = (!empty($rawGaId) && \App\Services\SecurityService::isValidGaTrackingId($rawGaId)) ? trim($rawGaId) : null;
         @endphp
 
         @if(!empty($gaTrackingId))
             <!-- Google tag (gtag.js) - Google Analytics 4 -->
-            <script async src="https://www.googletagmanager.com/gtag/js?id={{ $gaTrackingId }}"></script>
+            <script async src="https://www.googletagmanager.com/gtag/js?id={{ urlencode($gaTrackingId) }}"></script>
             <script>
                 window.dataLayer = window.dataLayer || [];
                 function gtag(){dataLayer.push(arguments);}
                 gtag('js', new Date());
-                gtag('config', '{{ $gaTrackingId }}');
+                gtag('config', @json($gaTrackingId));
             </script>
         @endif
     </head>

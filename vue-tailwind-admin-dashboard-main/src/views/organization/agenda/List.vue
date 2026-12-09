@@ -389,31 +389,37 @@ const loadAgendas = async () => {
 
 const todayStr = computed(() => {
   const d = new Date()
-  return d.toISOString().split('T')[0]
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
 })
 
+const getDatePart = (raw?: string | null) => (raw ? raw.slice(0, 10) : '')
+
 const countUpcoming = computed(() => {
-  return agendas.value.filter(a => a.tanggal_pelaksanaan > todayStr.value).length
+  return agendas.value.filter(a => getDatePart(a.tanggal_pelaksanaan) > todayStr.value).length
 })
 
 const countToday = computed(() => {
-  return agendas.value.filter(a => a.tanggal_pelaksanaan.startsWith(todayStr.value)).length
+  return agendas.value.filter(a => getDatePart(a.tanggal_pelaksanaan) === todayStr.value).length
 })
 
 const countPast = computed(() => {
-  return agendas.value.filter(a => a.tanggal_pelaksanaan < todayStr.value).length
+  return agendas.value.filter(a => getDatePart(a.tanggal_pelaksanaan) < todayStr.value).length
 })
 
 const filteredAgendas = computed(() => {
   return agendas.value.filter(item => {
+    const itemDate = getDatePart(item.tanggal_pelaksanaan)
     // Tab Filter
-    if (activeTab.value === 'upcoming' && item.tanggal_pelaksanaan <= todayStr.value) {
+    if (activeTab.value === 'upcoming' && itemDate <= todayStr.value) {
       return false
     }
-    if (activeTab.value === 'today' && !item.tanggal_pelaksanaan.startsWith(todayStr.value)) {
+    if (activeTab.value === 'today' && itemDate !== todayStr.value) {
       return false
     }
-    if (activeTab.value === 'past' && item.tanggal_pelaksanaan >= todayStr.value) {
+    if (activeTab.value === 'past' && itemDate >= todayStr.value) {
       return false
     }
 

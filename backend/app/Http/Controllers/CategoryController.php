@@ -64,8 +64,23 @@ class CategoryController extends Controller
     // Simpan Kategori Baru
     public function store(Request $request)
     {
-        $request->validate(['name' => 'required|string|max:255']);
-        $orgId = auth()->user()?->organization_id;
+        $user = $request->user() ?? auth()->user();
+        if (!$user || (!$user->hasRole('Super Admin') && !$user->can('posts.create') && !$user->can('posts.update'))) {
+            abort(403, 'Unauthorized. Anda tidak memiliki izin untuk membuat kategori artikel.');
+        }
+
+        $request->validate([
+            'name' => 'required|string|max:255',
+            'organization_id' => $user->hasRole('Super Admin') ? 'nullable|exists:organizations,id' : 'prohibited',
+        ]);
+
+        $orgId = $user->hasRole('Super Admin')
+            ? ($request->input('organization_id') ?: $user->organization_id)
+            : $user->organization_id;
+
+        if (!$orgId) {
+            abort(422, 'Organisasi wajib ditentukan untuk kategori artikel.');
+        }
 
         $name = trim($request->name);
         $existing = Category::withoutGlobalScopes()

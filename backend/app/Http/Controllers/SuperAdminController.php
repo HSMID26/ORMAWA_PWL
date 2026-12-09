@@ -43,9 +43,19 @@ class SuperAdminController extends Controller
     {
         $this->authorizeSuperAdmin();
 
-        $pending = OrganizationRegistration::findOrFail($id);
+        $alreadyHandled = false;
 
-        DB::transaction(function () use ($pending) {
+        DB::transaction(function () use ($id, &$alreadyHandled) {
+            $pending = OrganizationRegistration::whereKey($id)->lockForUpdate()->firstOrFail();
+            if ($pending->status !== 'pending') {
+                $alreadyHandled = true;
+                return;
+            }
+
+            if (Organization::where('subdomain', $pending->organization_subdomain)->exists() || User::where('email', $pending->admin_email)->exists()) {
+                abort(422, 'Subdomain organisasi atau email admin sudah digunakan.');
+            }
+
             // 1. Buat Organisasi Baru
             $org = Organization::create([
                 'nama'        => $pending->organization_name,
@@ -88,7 +98,8 @@ class SuperAdminController extends Controller
                 'start_date'      => Carbon::now()->toDateString(),
                 'end_date'        => Carbon::now()->addYear()->toDateString(),
                 'status'          => 'active',
-                'created_by'      => auth()->id(),
+                'approved_by'     => auth()->id(),
+                'approved_at'     => now(),
             ]);
 
             // 5. Update status pengajuan
@@ -102,6 +113,10 @@ class SuperAdminController extends Controller
             ActivityLogService::log('approve', 'organization_registrations', "Menyetujui pendaftaran organisasi: {$org->nama}", $pending);
         });
 
+        if ($alreadyHandled) {
+            return back()->with('error', 'Pendaftaran ini sudah diproses sebelumnya.');
+        }
+
         return back()->with('success', 'Pendaftaran Ormawa & Akun Admin berhasil disetujui dan diaktifkan!');
     }
 
@@ -113,6 +128,9 @@ class SuperAdminController extends Controller
         $this->authorizeSuperAdmin();
 
         $pending = OrganizationRegistration::findOrFail($id);
+        if ($pending->status !== 'pending') {
+            return back()->with('error', 'Hanya pendaftaran dengan status pending yang dapat ditolak.');
+        }
         
         $alasan = $request->input('alasan_penolakan', $request->input('rejection_reason', 'Pengajuan pendaftaran tidak memenuhi kriteria dan persyaratan.'));
 

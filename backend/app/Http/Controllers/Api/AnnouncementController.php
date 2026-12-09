@@ -138,8 +138,14 @@ class AnnouncementController extends Controller
 
         $announcement = Announcement::withoutGlobalScopes()->findOrFail($id);
 
+        if ($user->hasRole('Kontributor')) {
+            if ($announcement->user_id !== $user->id || $announcement->status === 'published') {
+                abort(403, 'Unauthorized. Kontributor hanya dapat mengubah pengumuman belum terbit miliknya sendiri.');
+            }
+        }
+
         // Strict Tenant Isolation
-        if (!$user->hasRole('Super Admin') && $announcement->organization_id !== $user->organization_id) {
+        if (!$user->hasRole('Super Admin') && (int)$announcement->organization_id !== (int)$user->organization_id) {
             abort(403, 'Unauthorized. Anda tidak dapat mengubah pengumuman organisasi lain.');
         }
 
@@ -150,23 +156,26 @@ class AnnouncementController extends Controller
             'status'           => 'sometimes|required|in:draft,review,published,archived,rejected',
             'meta_title'       => 'nullable|string|max:255',
             'meta_description' => 'nullable|string',
-            'expires_at'       => 'nullable|date',
+            'effective_date'   => 'nullable|date',
+            'expires_at'       => 'nullable|date|after_or_equal:effective_date',
         ]);
 
-        $data = $request->only(['title', 'content', 'priority', 'status', 'meta_title', 'meta_description', 'expires_at']);
+        $data = $request->only(['title', 'content', 'priority', 'status', 'meta_title', 'meta_description', 'effective_date', 'expires_at']);
 
         if ($request->has('status')) {
             $newStatus = $request->status;
 
             $canPublish = $user->hasRole('Super Admin') || $user->can('announcements.publish');
 
-            if (in_array($newStatus, ['published', 'rejected']) && !$canPublish) {
+            if (in_array($newStatus, ['published', 'rejected', 'archived']) && !$canPublish) {
                 $newStatus = $announcement->status;
             }
             $data['status'] = $newStatus;
 
             if ($newStatus === 'published' && $announcement->status !== 'published') {
                 $data['published_at'] = now();
+            } elseif ($newStatus !== 'published' && $announcement->status === 'published' && $canPublish) {
+                $data['published_at'] = null;
             }
         }
 
@@ -243,8 +252,14 @@ class AnnouncementController extends Controller
 
         $announcement = Announcement::withoutGlobalScopes()->findOrFail($id);
 
+        if ($user->hasRole('Kontributor')) {
+            if ($announcement->user_id !== $user->id || $announcement->status === 'published') {
+                abort(403, 'Unauthorized. Kontributor hanya dapat menghapus pengumuman belum terbit miliknya sendiri.');
+            }
+        }
+
         // Strict Tenant Isolation
-        if (!$user->hasRole('Super Admin') && $announcement->organization_id !== $user->organization_id) {
+        if (!$user->hasRole('Super Admin') && (int)$announcement->organization_id !== (int)$user->organization_id) {
             abort(403, 'Unauthorized. Anda tidak dapat menghapus pengumuman organisasi lain.');
         }
 

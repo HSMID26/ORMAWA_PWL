@@ -24,12 +24,10 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        // 1. Enforce HTTPS when in production or when FORCE_HTTPS is true
-        if (app()->environment('production') || env('FORCE_HTTPS', false)) {
+        // 1. Generate URL https saat production / FORCE_HTTPS. Redirect HTTP->HTTPS ditangani
+        //    SecurityHeadersMiddleware (tidak lagi memalsukan server HTTPS=on — AUD-H09).
+        if (app()->environment('production') || config('app.force_https')) {
             URL::forceScheme('https');
-            if (request()) {
-                request()->server->set('HTTPS', 'on');
-            }
         }
 
         // 2. Set Strong Global Password Policy (min 8 chars, letters, numbers)
@@ -46,7 +44,7 @@ class AppServiceProvider extends ServiceProvider
 
         // 4. Password Reset URL Configuration
         ResetPassword::createUrlUsing(function (User $user, string $token) {
-            $frontendUrl = rtrim(env('FRONTEND_URL', 'http://localhost:5173'), '/');
+            $frontendUrl = rtrim((string) config('app.frontend_url'), '/');
             return "{$frontendUrl}/reset-password?token={$token}&email=" . urlencode($user->email);
         });
     }

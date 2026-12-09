@@ -10,6 +10,9 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use App\Services\ActivityLogService;
 use App\Services\NotificationService;
+use App\Services\SecureFileUploadService;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class PostController extends Controller
 {
@@ -44,24 +47,32 @@ class PostController extends Controller
             abort(403, 'Unauthorized. Anda tidak memiliki izin untuk membuat artikel/berita.');
         }
 
+        $targetOrgId = $user->hasRole('Super Admin')
+            ? ($request->input('organization_id') ?: $user->organization_id)
+            : $user->organization_id;
+
+        $categoryRule = $targetOrgId
+            ? ['nullable', Rule::exists('categories', 'id')->where('organization_id', $targetOrgId)]
+            : 'nullable|exists:categories,id';
+
         $request->validate([
             'judul'            => 'required|string|max:255',
             'konten'           => 'required|string', 
             'excerpt'          => 'nullable|string',
-            'cover_image'      => 'nullable|string',
+            'cover_image'      => 'nullable',
             'status'           => 'required|in:draft,review,published,archived,rejected',
             'meta_title'       => 'nullable|string|max:255',
             'meta_description' => 'nullable|string',
-            'category_id'      => 'nullable|exists:categories,id',
+            'category_id'      => $categoryRule,
             'tags'             => 'nullable|array',
             'tags.*'           => 'exists:tags,id',
         ]);
 
         $status = $request->status;
 
-        // Check if user has permission to publish directly
+        // Check if user has permission to publish/archive/reject directly
         $canPublish = $user->hasRole('Super Admin') || $user->can('posts.publish');
-        if (in_array($status, ['published', 'rejected']) && !$canPublish) {
+        if (in_array($status, ['published', 'rejected', 'archived']) && !$canPublish) {
             if ($status === 'published') {
                 $status = 'review';
             } else {
@@ -150,25 +161,34 @@ class PostController extends Controller
             abort(403, 'Unauthorized. Anda tidak memiliki izin untuk mengubah artikel/berita.');
         }
 
-        // Contributor can only update their own posts
-        if ($user->hasRole('Kontributor') && $post->user_id !== $user->id) {
-            abort(403, 'Unauthorized. Kontributor hanya dapat mengedit artikel miliknya sendiri.');
+        // Contributor can only update their own non-published posts
+        if ($user->hasRole('Kontributor')) {
+            if ($post->user_id !== $user->id) {
+                abort(403, 'Unauthorized. Kontributor hanya dapat mengedit artikel miliknya sendiri.');
+            }
+            if ($post->status === 'published') {
+                abort(403, 'Unauthorized. Artikel yang sudah dipublikasikan tidak dapat diubah oleh Kontributor.');
+            }
         }
 
         // Strict Tenant Isolation
-        if (!$user->hasRole('Super Admin') && $post->organization_id !== $user->organization_id) {
+        if (!$user->hasRole('Super Admin') && (int)$post->organization_id !== (int)$user->organization_id) {
             abort(403, 'Unauthorized. Anda tidak dapat mengubah artikel organisasi lain.');
         }
+
+        $categoryRule = $post->organization_id
+            ? ['nullable', Rule::exists('categories', 'id')->where('organization_id', $post->organization_id)]
+            : 'nullable|exists:categories,id';
 
         $request->validate([
             'judul'            => 'sometimes|required|string|max:255',
             'konten'           => 'sometimes|required|string',
             'excerpt'          => 'nullable|string',
-            'cover_image'      => 'nullable|string',
+            'cover_image'      => 'nullable',
             'status'           => 'sometimes|required|in:draft,review,published,archived,rejected',
             'meta_title'       => 'nullable|string|max:255',
             'meta_description' => 'nullable|string',
-            'category_id'      => 'nullable|exists:categories,id',
+            'category_id'      => $categoryRule,
             'tags'             => 'nullable|array',
             'tags.*'           => 'exists:tags,id',
         ]);
@@ -186,7 +206,7 @@ class PostController extends Controller
         if ($request->has('status')) {
             $newStatus = $request->status;
             $canPublish = $user->hasRole('Super Admin') || $user->can('posts.publish');
-            if (in_array($newStatus, ['published', 'rejected']) && !$canPublish) {
+            if (in_array($newStatus, ['published', 'rejected', 'archived']) && !$canPublish) {
                 if ($newStatus === 'published') {
                     $newStatus = 'review';
                 } else {
@@ -276,9 +296,14 @@ class PostController extends Controller
             abort(403, 'Unauthorized. Anda tidak memiliki izin untuk menghapus artikel/berita.');
         }
 
-        // Contributor can only delete their own posts
-        if ($user->hasRole('Kontributor') && $post->user_id !== $user->id) {
-            abort(403, 'Unauthorized. Kontributor hanya dapat menghapus artikel miliknya sendiri.');
+        // Contributor can only delete their own draft/non-published posts
+        if ($user->hasRole('Kontributor')) {
+            if ($post->user_id !== $user->id) {
+                abort(403, 'Unauthorized. Kontributor hanya dapat menghapus artikel miliknya sendiri.');
+            }
+            if ($post->status === 'published') {
+                abort(403, 'Unauthorized. Artikel yang sudah dipublikasikan tidak dapat dihapus oleh Kontributor.');
+            }
         }
 
         // Strict Tenant Isolation
@@ -286,10 +311,7 @@ class PostController extends Controller
             abort(403, 'Unauthorized. Anda tidak dapat menghapus artikel organisasi lain.');
         }
 
-        if ($post->cover_image && str_starts_with($post->cover_image, '/storage/posts/covers/')) {
-            $oldPath = str_replace('/storage/', '', $post->cover_image);
-            Storage::disk('public')->delete($oldPath);
-        }
+        SecureFileUploadService::safeDeleteDiskPath($post->cover_image, 'posts/covers', 'public');
 
         $post->delete();
 
@@ -307,70 +329,69 @@ class PostController extends Controller
     private function processCoverImage($coverImageInput, ?string $oldCoverImage = null, ?\App\Models\User $user = null): ?string
     {
         if (empty($coverImageInput)) {
-            if ($oldCoverImage && str_starts_with($oldCoverImage, '/storage/posts/covers/')) {
-                $oldPath = str_replace('/storage/', '', $oldCoverImage);
-                Storage::disk('public')->delete($oldPath);
-            }
+            SecureFileUploadService::safeDeleteDiskPath($oldCoverImage, 'posts/covers', 'public');
             return null;
         }
 
         // Uploaded File object
         if ($coverImageInput instanceof \Illuminate\Http\UploadedFile) {
-            $path = $coverImageInput->store('posts/covers', 'public');
-            if ($oldCoverImage && str_starts_with($oldCoverImage, '/storage/posts/covers/')) {
-                $oldPath = str_replace('/storage/', '', $oldCoverImage);
-                Storage::disk('public')->delete($oldPath);
-            }
-            return '/storage/' . $path;
+            $stored = SecureFileUploadService::storeSafeRasterImage(
+                $coverImageInput,
+                'posts/covers',
+                'cover_image',
+                SecureFileUploadService::MAX_IMAGE_BYTES
+            );
+            SecureFileUploadService::safeDeleteDiskPath($oldCoverImage, 'posts/covers', 'public');
+            return '/storage/' . $stored['path'];
         }
 
-        // Base64 Data URL (e.g. data:image/png;base64,iVBORw0KGgo...)
-        if (is_string($coverImageInput) && preg_match('/^data:image\/(\w+);base64,/', $coverImageInput, $matches)) {
-            $imageType = strtolower($matches[1]);
-            if ($imageType === 'jpeg') {
-                $imageType = 'jpg';
-            }
+        if (!is_string($coverImageInput)) {
+            throw ValidationException::withMessages(['cover_image' => ['Format cover image tidak valid.']]);
+        }
 
-            $base64Data = substr($coverImageInput, strpos($coverImageInput, ',') + 1);
-            $decoded = base64_decode($base64Data);
+        $trimmed = trim($coverImageInput);
 
-            if ($decoded !== false) {
-                $fileName = Str::random(40) . '.' . $imageType;
-                $path = 'posts/covers/' . $fileName;
-                Storage::disk('public')->put($path, $decoded);
+        // Base64 Data URL — strictly validated raster image only (no SVG/PHP/HTML/polyglot)
+        if (str_starts_with(strtolower($trimmed), 'data:')) {
+            $stored = SecureFileUploadService::storeSafeBase64Image(
+                $trimmed,
+                'posts/covers',
+                'cover_image',
+                SecureFileUploadService::MAX_IMAGE_BYTES
+            );
+            SecureFileUploadService::safeDeleteDiskPath($oldCoverImage, 'posts/covers', 'public');
+            return '/storage/' . $stored['path'];
+        }
 
-                if ($oldCoverImage && str_starts_with($oldCoverImage, '/storage/posts/covers/')) {
-                    $oldPath = str_replace('/storage/', '', $oldCoverImage);
-                    Storage::disk('public')->delete($oldPath);
-                }
+        // Reject dangerous schemes or directory traversal on string cover_image references
+        if (
+            str_contains($trimmed, '..') ||
+            str_contains($trimmed, '\\') ||
+            preg_match('/^(javascript|vbscript):/i', $trimmed)
+        ) {
+            throw ValidationException::withMessages(['cover_image' => ['Path gambar cover tidak valid.']]);
+        }
 
-                return '/storage/' . $path;
+        // Cross-tenant media reference validation
+        $rawPath = parse_url($trimmed, PHP_URL_PATH) ?? $trimmed;
+        $cleanPath = ltrim(str_replace('/storage/', '', $rawPath), '/');
+        if (str_starts_with($cleanPath, 'storage/')) {
+            $cleanPath = substr($cleanPath, 8);
+        }
+
+        if (!empty($cleanPath) && $user && !$user->hasRole('Super Admin')) {
+            $refMedia = \App\Models\Media::withoutGlobalScopes()
+                ->where(function ($q) use ($cleanPath) {
+                    $q->where('path', $cleanPath)
+                        ->orWhere('filename', basename($cleanPath));
+                })
+                ->first();
+
+            if ($refMedia && (int)$refMedia->organization_id !== (int)$user->organization_id) {
+                abort(403, 'Unauthorized. Anda tidak dapat menggunakan media milik organisasi lain.');
             }
         }
 
-        // Existing relative or absolute path
-        if (is_string($coverImageInput)) {
-            // Cross-tenant media reference validation
-            $rawPath = parse_url($coverImageInput, PHP_URL_PATH) ?? $coverImageInput;
-            $cleanPath = ltrim(str_replace('/storage/', '', $rawPath), '/');
-            if (str_starts_with($cleanPath, 'storage/')) {
-                $cleanPath = substr($cleanPath, 8);
-            }
-
-            if (!empty($cleanPath) && $user && !$user->hasRole('Super Admin')) {
-                $refMedia = \App\Models\Media::withoutGlobalScopes()
-                    ->where('path', $cleanPath)
-                    ->orWhere('filename', basename($cleanPath))
-                    ->first();
-
-                if ($refMedia && (int)$refMedia->organization_id !== (int)$user->organization_id) {
-                    abort(403, 'Unauthorized. Anda tidak dapat menggunakan media milik organisasi lain.');
-                }
-            }
-
-            return $coverImageInput;
-        }
-
-        return null;
+        return $trimmed;
     }
 }

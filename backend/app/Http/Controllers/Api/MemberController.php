@@ -25,9 +25,7 @@ class MemberController extends Controller
             abort(403, 'Anda tidak memiliki izin untuk melihat data anggota.');
         }
 
-        $organizationId = $user->hasRole('Super Admin') && $request->filled('organization_id')
-            ? (int) $request->organization_id
-            : (int) $user->organization_id;
+        $organizationId = $this->resolveReadableOrganizationId($user, $request);
 
         $query = Member::with(['user:id,name,email,status', 'organization:id,nama']);
 
@@ -83,7 +81,7 @@ class MemberController extends Controller
             ]);
         }
 
-        $paginated = $query->orderBy('name', 'asc')->paginate((int)$perPage);
+        $paginated = $query->orderBy('name', 'asc')->paginate(min(max((int) $perPage, 1), 100));
 
         return response()->json([
             'status' => 'success',
@@ -185,7 +183,7 @@ class MemberController extends Controller
         // Validasi user_id jika ditautkan
         if (!empty($validated['user_id'])) {
             $linkedUser = User::find($validated['user_id']);
-            if (!$linkedUser || ($linkedUser->organization_id && (int)$linkedUser->organization_id !== $organizationId && !$user->hasRole('Super Admin'))) {
+            if (!$linkedUser || (!$user->hasRole('Super Admin') && (int) $linkedUser->organization_id !== $organizationId)) {
                 abort(422, 'Akun pengguna yang dipilih tidak valid untuk organisasi ini.');
             }
             if ($linkedUser->hasRole('Super Admin')) {
@@ -282,7 +280,7 @@ class MemberController extends Controller
 
         if (array_key_exists('user_id', $validated) && !empty($validated['user_id'])) {
             $linkedUser = User::find($validated['user_id']);
-            if (!$linkedUser || ($linkedUser->organization_id && (int)$linkedUser->organization_id !== $organizationId && !$user->hasRole('Super Admin'))) {
+            if (!$linkedUser || (!$user->hasRole('Super Admin') && (int) $linkedUser->organization_id !== $organizationId)) {
                 abort(422, 'Akun pengguna yang dipilih tidak valid untuk organisasi ini.');
             }
             if ($linkedUser->hasRole('Super Admin')) {
@@ -423,9 +421,7 @@ class MemberController extends Controller
             abort(403, 'Anda tidak memiliki izin untuk mengekspor data anggota.');
         }
 
-        $organizationId = $user->hasRole('Super Admin') && $request->filled('organization_id')
-            ? (int) $request->organization_id
-            : (int) $user->organization_id;
+        $organizationId = $this->resolveReadableOrganizationId($user, $request);
 
         $org = Organization::find($organizationId);
         $orgNameSlug = $org ? str_replace(' ', '_', strtolower($org->nama)) : 'ormawa';
@@ -487,7 +483,7 @@ class MemberController extends Controller
             ]);
 
             foreach ($members as $m) {
-                fputcsv($file, [
+                fputcsv($file, array_map([self::class, 'neutralizeCsvCell'], [
                     $m->id,
                     $m->nim,
                     $m->name,
@@ -497,7 +493,7 @@ class MemberController extends Controller
                     $m->join_date ? $m->join_date->format('Y-m-d') : '-',
                     $m->status,
                     $m->notes ?? '-'
-                ]);
+                ]));
             }
 
             fclose($file);
@@ -748,7 +744,8 @@ class MemberController extends Controller
                 ]);
             } catch (\Throwable $e) {
                 DB::rollBack();
-                abort(500, 'Gagal memproses transaksi database impor: ' . $e->getMessage());
+                report($e);
+                abort(500, 'Gagal memproses transaksi database impor. Silakan coba lagi atau hubungi administrator.');
             }
         }
 
@@ -763,5 +760,35 @@ class MemberController extends Controller
             'preview'       => array_slice($validRows, 0, 50),
             'errors'        => $invalidRows,
         ]);
+    }
+
+    /**
+     * Super Admin boleh memilih organisasi; user lain wajib terikat organisasi sendiri (fail-closed).
+     */
+    private function resolveReadableOrganizationId(User $user, Request $request): int
+    {
+        if ($user->hasRole('Super Admin')) {
+            return $request->filled('organization_id') ? (int) $request->organization_id : 0;
+        }
+
+        if (empty($user->organization_id)) {
+            abort(403, 'Akun Anda tidak terhubung dengan organisasi mana pun.');
+        }
+
+        return (int) $user->organization_id;
+    }
+
+    /**
+     * Cegah CSV/Formula Injection saat file dibuka di Excel/Sheets (AUD-M02).
+     */
+    private static function neutralizeCsvCell(mixed $value): mixed
+    {
+        if (!is_string($value) || $value === '') {
+            return $value;
+        }
+
+        return in_array($value[0], ['=', '+', '-', '@', "\t", "\r"], true) && $value !== '-'
+            ? "'" . $value
+            : $value;
     }
 }

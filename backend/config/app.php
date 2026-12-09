@@ -55,6 +55,22 @@ return [
     'url' => env('APP_URL', 'http://localhost'),
 
     /*
+    | URL SPA frontend (link reset password) & paksa HTTPS. Dibaca via config()
+    | agar tetap berfungsi setelah `php artisan config:cache` (AUD-H09).
+    */
+
+    'frontend_url' => env('FRONTEND_URL', 'http://localhost:5173'),
+
+    'force_https' => (bool) env('FORCE_HTTPS', false),
+
+    /*
+    | Daftar IP/CIDR reverse proxy terpercaya, dipisah koma (AUD-M01).
+    | Kosong = tidak mempercayai proxy mana pun. Gunakan '*' hanya jika upstream terisolasi.
+    */
+
+    'trusted_proxies' => env('TRUSTED_PROXIES'),
+
+    /*
     |--------------------------------------------------------------------------
     | Application Timezone
     |--------------------------------------------------------------------------

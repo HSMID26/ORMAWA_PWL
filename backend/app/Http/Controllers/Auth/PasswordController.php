@@ -24,6 +24,9 @@ class PasswordController extends Controller
             'password' => Hash::make($validated['password']),
         ]);
 
+        // Revoke all Sanctum API tokens upon web password change
+        $request->user()->tokens()->delete();
+
         return back()->with('status', 'password-updated');
     }
 }

@@ -314,8 +314,11 @@ class MfaAndExtendedSecurityTest extends TestCase
         $confirmRes->assertStatus(200);
         $this->assertNotNull($this->superAdmin->fresh()->two_factor_confirmed_at);
 
-        // 3. Setup again and confirm with recovery code
-        $setupRes2 = $this->actingAs($this->superAdmin, 'sanctum')->postJson('/api/mfa/setup');
+        // 3. Re-setup when MFA is already active requires current password verification, then confirm with recovery code
+        $setupRes2 = $this->actingAs($this->superAdmin->fresh(), 'sanctum')->postJson('/api/mfa/setup', [
+            'password' => 'Password123!',
+        ]);
+        $setupRes2->assertStatus(200);
         $recoveryCodes2 = $setupRes2->json('recovery_codes');
 
         $confirmRecoveryRes = $this->actingAs($this->superAdmin->fresh(), 'sanctum')->postJson('/api/mfa/confirm', [

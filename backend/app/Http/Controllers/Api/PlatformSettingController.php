@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\PlatformSetting;
 use App\Services\ActivityLogService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -53,17 +54,32 @@ class PlatformSettingController extends Controller
     }
 
     /**
+     * Ambil konfigurasi platform dari Cache -> fallback DB -> fallback default (AUD-H10).
+     */
+    public static function getPersistedSettings(): array
+    {
+        $defaults = self::getDefaultSettings();
+
+        $stored = Cache::remember(self::CACHE_KEY, 3600, function () {
+            try {
+                $record = PlatformSetting::where('key', 'global')->first();
+                return is_array($record?->value) ? $record->value : [];
+            } catch (\Throwable) {
+                return [];
+            }
+        });
+
+        return array_merge($defaults, is_array($stored) ? $stored : []);
+    }
+
+    /**
      * Get current platform settings
      */
     public function show(Request $request)
     {
-        $defaults = self::getDefaultSettings();
-        $cached = Cache::get(self::CACHE_KEY, []);
-        $settings = array_merge($defaults, is_array($cached) ? $cached : []);
-
         return response()->json([
             'status' => 'success',
-            'data'   => $settings,
+            'data'   => self::getPersistedSettings(),
         ]);
     }
 
@@ -118,7 +134,11 @@ class PlatformSettingController extends Controller
         $defaults = self::getDefaultSettings();
         $merged = array_merge($defaults, $validated);
 
-        Cache::forever(self::CACHE_KEY, $merged);
+        PlatformSetting::updateOrCreate(
+            ['key' => 'global'],
+            ['value' => $merged]
+        );
+        Cache::put(self::CACHE_KEY, $merged, 3600);
 
         ActivityLogService::log(
             'update',

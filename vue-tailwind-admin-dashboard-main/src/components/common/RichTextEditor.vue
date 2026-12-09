@@ -220,6 +220,7 @@ import Link from '@tiptap/extension-link'
 import Image from '@tiptap/extension-image'
 import TextAlign from '@tiptap/extension-text-align'
 import ResizableImageNode from './ResizableImageNode.vue'
+import { safeExternalUrl } from '@/utils/sanitize'
 import {
   BoldIcon,
   ItalicIcon,
@@ -416,7 +417,12 @@ const setLink = () => {
     return
   }
 
-  editor.value.chain().focus().extendMarkRange('link').setLink({ href: url }).run()
+  const safeHref = safeExternalUrl(url)
+  if (safeHref === '#') {
+    return
+  }
+
+  editor.value.chain().focus().extendMarkRange('link').setLink({ href: safeHref }).run()
 }
 
 /**

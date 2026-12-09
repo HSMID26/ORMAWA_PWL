@@ -255,6 +255,7 @@
           <a
             :href="resolveImageUrl(selectedItem.image_url || selectedItem.url)"
             target="_blank"
+            rel="noopener noreferrer"
             download
             class="inline-flex items-center gap-1.5 rounded-lg bg-gray-100 px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-200"
           >
@@ -272,7 +273,6 @@
       title="Tambahkan Foto ke Galeri Publik"
       @close="isMediaPickerOpen = false"
       @select="handleGalleryItemAdded"
-      @published="handleGalleryItemAdded"
     />
   </AdminLayout>
 </template>

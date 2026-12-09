@@ -26,9 +26,9 @@ Route::get('/', function () {
 
 Route::get('/dashboard', function () {
     return view('dashboard');
-})->middleware(['auth', 'verified'])->name('dashboard');
+})->middleware(['auth', 'verified', 'active.org'])->name('dashboard');
 
-Route::middleware('auth')->group(function () {
+Route::middleware(['auth', 'active.org'])->group(function () {
     // Rute Profile bawaan Breeze
     Route::get('/profile', [ProfileController::class, 'edit'])->name('profile.edit');
     Route::patch('/profile', [ProfileController::class, 'update'])->name('profile.update');
@@ -103,12 +103,14 @@ Route::middleware('auth')->group(function () {
     // Halaman Statistik & Google Analytics
     Route::get('/analytics', [AnalyticsController::class, 'index'])->name('analytics.index');
 
-    // Pencarian Global (Global Search & Live Search API)
+    // Pencarian Global (Web Blade) — Live Search API berada di routes/api.php (/api/global-search dengan auth:sanctum)
     Route::get('/search', [SearchController::class, 'index'])->name('search.index');
-    Route::get('/api/global-search', [SearchController::class, 'liveSearch'])->name('api.global-search');
+    Route::get('/search/live', [SearchController::class, 'liveSearch'])->name('web.global-search');
 });
 
-// Public iCal Feed Route (Google / Apple Calendar Sync)
-Route::get('/calendar.ics', [ActivityWebController::class, 'icalFeed'])->name('calendar.ics');
+// Public iCal Feed Route (Google / Apple Calendar Sync — hanya agenda published & ber-throttle)
+Route::get('/calendar.ics', [ActivityWebController::class, 'icalFeed'])
+    ->middleware('throttle:30,1')
+    ->name('calendar.ics');
 
 require __DIR__ . '/auth.php';

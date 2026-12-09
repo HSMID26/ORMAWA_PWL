@@ -11,10 +11,23 @@ class OrganizationScope implements Scope
 {
     public function apply(Builder $builder, Model $model): void
     {
-        // Jika user sedang login, memiliki organization_id, dan BUKAN Super Admin
-        if (Auth::check() && Auth::user()->organization_id && !Auth::user()->hasRole('Super Admin')) {
-            // Filter otomatis query berdasarkan organization_id user
-            $builder->where($model->getTable() . '.organization_id', Auth::user()->organization_id);
+        if (!Auth::check()) {
+            return;
         }
+
+        /** @var \App\Models\User $user */
+        $user = Auth::user();
+
+        if ($user->hasRole('Super Admin')) {
+            return;
+        }
+
+        // AUD-C09: fail-closed — user non-Super-Admin tanpa organisasi tidak boleh melihat data tenant mana pun.
+        if (empty($user->organization_id)) {
+            $builder->whereRaw('1 = 0');
+            return;
+        }
+
+        $builder->where($model->getTable() . '.organization_id', $user->organization_id);
     }
 }

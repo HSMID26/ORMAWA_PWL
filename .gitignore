@@ -1,0 +1,18 @@
+# Dokumen Audit & Keamanan Internal (jangan push ke repository publik/tim)
+FULL_SYSTEM_AUDIT_REPORT.md
+SECURITY_REMEDIATION_*.md
+DEPLOYMENT_READINESS_CHECKLIST.md
+
+# Backup & Presentasi Lokal
+*.bundle
+*.pptx
+presentasi/
+
+# File Debug & Scratch Lokal
+backend/response.json
+backend/scratch/
+backend/scratch_test.php
+
+# OS Artifacts
+.DS_Store
+Thumbs.db

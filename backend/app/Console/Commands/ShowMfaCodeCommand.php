@@ -23,9 +23,19 @@ class ShowMfaCodeCommand extends Command
      */
     public function handle(): int
     {
+        if (app()->isProduction()) {
+            $this->error('Perintah debug MFA dilarang dijalankan pada lingkungan production.');
+            return Command::FAILURE;
+        }
+
         $email = $this->argument('email');
 
-        $users = User::whereNotNull('two_factor_secret')->get();
+        $query = User::whereNotNull('two_factor_secret');
+        if (!empty($email)) {
+            $query->where('email', $email);
+        }
+
+        $users = $query->get();
         if ($users->isEmpty()) {
             $this->error('Tidak ada user dengan 2FA yang terdaftar.');
             return Command::FAILURE;
@@ -39,17 +49,12 @@ class ShowMfaCodeCommand extends Command
 
             $this->info("==========================================");
             $this->info("User ID: {$user->id} | {$user->name} ({$user->email})");
-            $this->info("2FA Secret: {$secret}");
             $this->info("Status 2FA: " . ($user->two_factor_confirmed_at ? 'Aktif (Confirmed)' : 'Menunggu Konfirmasi'));
-            $this->line("Jam Sistem Laptop: " . date('Y-m-d H:i:s'));
-            $this->line("Unix Timestamp: " . $currentTime);
             $this->line("Recovery codes count in DB: " . (is_array($user->two_factor_recovery_codes) ? count($user->two_factor_recovery_codes) : '0'));
-            $this->alert("KODE OTP SAAT INI (LAPTOP CLOCK): {$currentCode}");
+            $this->alert("KODE OTP SAAT INI (LOCAL DEV ONLY): {$currentCode}");
             $this->comment("Berlaku selama: {$secondsRemaining} detik lagi");
             $this->info("==========================================");
         }
-
-        return Command::SUCCESS;
 
         return Command::SUCCESS;
     }

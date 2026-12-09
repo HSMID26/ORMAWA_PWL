@@ -22,8 +22,11 @@ class ActivityLogController extends Controller
 
         $query = ActivityLog::with(['user:id,name', 'organization:id,nama']);
 
-        // 2. Tenant Isolation
+        // 2. Tenant Isolation (fail-closed untuk non-Super-Admin tanpa organisasi)
         if (!$user->hasRole('Super Admin')) {
+            if (empty($user->organization_id)) {
+                return response()->json(['message' => 'Akun Anda tidak terhubung dengan organisasi mana pun.'], 403);
+            }
             $query->where('organization_id', $user->organization_id);
         } elseif ($request->has('organization_id') && $request->organization_id) {
             $query->where('organization_id', $request->organization_id);
@@ -61,7 +64,7 @@ class ActivityLogController extends Controller
         }
 
         // 4. Pagination & Sorting
-        $perPage = $request->input('per_page', 20);
+        $perPage = min(max((int) $request->input('per_page', 20), 1), 100);
         $logs = $query->latest('created_at')->paginate($perPage);
 
         return response()->json([

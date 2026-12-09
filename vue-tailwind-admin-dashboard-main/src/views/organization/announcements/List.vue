@@ -572,7 +572,7 @@ const openCreateModal = () => {
     priority: 'normal',
     effective_date: '',
     expires_at: '',
-    status: 'published'
+    status: authStore.hasPermission('announcements.publish') || authStore.role === 'Super Admin' ? 'published' : 'draft'
   }
   isModalOpen.value = true
 }

@@ -38,6 +38,11 @@ class TagController extends Controller
     // Simpan Tag Baru
     public function store(Request $request)
     {
+        $user = $request->user() ?? auth()->user();
+        if (!$user || (!$user->hasRole('Super Admin') && !$user->can('posts.create') && !$user->can('posts.update'))) {
+            abort(403, 'Unauthorized. Anda tidak memiliki izin untuk membuat tag artikel.');
+        }
+
         $request->validate(['name' => 'required|string|max:255']);
 
         $tag = Tag::firstOrCreate([

@@ -13,7 +13,7 @@ class NotificationController extends Controller
      */
     public function index(Request $request)
     {
-        $limit = $request->query('limit', 20);
+        $limit = min(max((int) $request->query('limit', 20), 1), 100);
 
         $notifications = Notification::where('user_id', auth()->id())
             ->orderBy('created_at', 'desc')

@@ -50,13 +50,39 @@ class LoginRequest extends FormRequest
             ]);
         }
 
-        // Cek jika akun dinonaktifkan (Fitur 9)
-        if (Auth::user()->status === 'inactive') {
+        /** @var \App\Models\User $user */
+        $user = Auth::user();
+
+        // Cek jika akun tidak aktif (status !== 'active')
+        if ($user->status !== 'active') {
             Auth::logout();
             RateLimiter::hit($this->throttleKey());
 
             throw ValidationException::withMessages([
                 'email' => 'Akun Anda sedang dinonaktifkan. Silakan hubungi Admin Organisasi atau Super Admin.',
+            ]);
+        }
+
+        // Cek status organisasi untuk pengguna non-Super Admin (cegah bypass organisasi nonaktif via web login)
+        if ($user->organization_id && !$user->hasRole('Super Admin')) {
+            $organization = $user->organization;
+            if (!$organization || $organization->status !== 'active') {
+                Auth::logout();
+                RateLimiter::hit($this->throttleKey());
+
+                throw ValidationException::withMessages([
+                    'email' => 'Organisasi Anda sedang dinonaktifkan oleh Super Admin. Akses tidak tersedia.',
+                ]);
+            }
+        }
+
+        // Cegah bypass MFA melalui legacy web session login
+        if ($user->hasTwoFactorEnabled()) {
+            Auth::logout();
+            RateLimiter::hit($this->throttleKey());
+
+            throw ValidationException::withMessages([
+                'email' => 'Akun ini dilindungi autentikasi dua faktor (MFA). Silakan masuk melalui portal SPA resmi yang mendukung verifikasi MFA.',
             ]);
         }
 

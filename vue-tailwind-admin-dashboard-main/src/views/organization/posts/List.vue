@@ -311,10 +311,10 @@
               {{ previewPost.excerpt }}
             </p>
 
-            <!-- HTML Content -->
+            <!-- HTML Content (DOMPurify sanitized) -->
             <div
               class="prose prose-sm dark:prose-invert max-w-none text-xs text-gray-800 dark:text-gray-200 leading-relaxed"
-              v-html="previewPost.konten"
+              v-html="sanitizeHtml(previewPost.konten)"
             ></div>
 
             <!-- Tags -->
@@ -368,6 +368,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
+import { sanitizeHtml, stripHtmlSafe } from '@/utils/sanitize'
 import AdminLayout from '@/components/layout/AdminLayout.vue'
 import PageBreadcrumb from '@/components/common/PageBreadcrumb.vue'
 import { postService } from '@/services/postService'
@@ -478,9 +479,7 @@ const formatDate = (dateStr?: string) => {
 }
 
 const stripHtml = (html: string) => {
-  const tmp = document.createElement('DIV')
-  tmp.innerHTML = html
-  return tmp.textContent || tmp.innerText || ''
+  return stripHtmlSafe(html)
 }
 
 const openPreview = (post: Post) => {

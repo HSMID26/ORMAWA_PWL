@@ -330,6 +330,7 @@ import { useRoute } from 'vue-router'
 import { publicService } from '@/services/publicService'
 import { useSeoMeta } from '@/composables/useSeoMeta'
 import { resolveImageUrl } from '@/utils/imageUrl'
+import { sanitizeHtml } from '@/utils/sanitize'
 import type { PublicOrganization, PublicArticle } from '@/types/public'
 
 const props = defineProps<{ organization?: PublicOrganization }>()
@@ -369,7 +370,7 @@ const hasHtmlContent = computed(() => {
 })
 
 const sanitizedContent = computed(() => {
-  return article.value?.konten || ''
+  return sanitizeHtml(article.value?.konten)
 })
 
 const estimatedReadingTime = computed(() => {

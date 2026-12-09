@@ -52,6 +52,10 @@ class Media extends Model
 
     public function getUrlAttribute(): string
     {
+        if ($this->visibility === 'internal' && !$this->is_image && !$this->is_video && $this->id) {
+            return url("/api/documents/{$this->id}/download");
+        }
+
         return url(Storage::url($this->path));
     }
 

@@ -93,13 +93,9 @@ class PublicController extends Controller
      */
     public function platformSettings()
     {
-        $defaults = \App\Http\Controllers\Api\PlatformSettingController::getDefaultSettings();
-        $cachedSettings = \Illuminate\Support\Facades\Cache::get(\App\Http\Controllers\Api\PlatformSettingController::CACHE_KEY, []);
-        $platformSettings = array_merge($defaults, is_array($cachedSettings) ? $cachedSettings : []);
-
         return response()->json([
             'status' => 'success',
-            'data' => $platformSettings,
+            'data' => \App\Http\Controllers\Api\PlatformSettingController::getPersistedSettings(),
         ]);
     }
 
@@ -432,13 +428,13 @@ class PublicController extends Controller
             $query->orderBy('tanggal_pelaksanaan', 'desc')->orderBy('id', 'desc');
         }
 
-        // Search filter (judul, deskripsi, tempat)
+        // Search filter (judul, deskripsi, lokasi)
         if ($request->filled('search')) {
             $search = trim($request->search);
             $query->where(function ($q) use ($search) {
                 $q->where('judul', 'like', "%{$search}%")
                   ->orWhere('deskripsi', 'like', "%{$search}%")
-                  ->orWhere('tempat', 'like', "%{$search}%");
+                  ->orWhere('location', 'like', "%{$search}%");
             });
         }
 
@@ -977,6 +973,7 @@ class PublicController extends Controller
                 $q->whereNull('visibility')->orWhere('visibility', 'public');
             })
             ->where('mime_type', 'not like', 'image/%')
+            ->where('mime_type', 'not like', 'video/%')
             ->with('organization:id,nama,subdomain');
 
         if ($request->filled('category')) {
@@ -1034,8 +1031,9 @@ class PublicController extends Controller
         $org = $this->resolveOrganization($slug);
         $this->ensureModuleEnabled($org, 'structure');
 
-        // Ambil semua periode organisasi untuk pilihan dropdown arsip publik
+        // Ambil periode yang sudah disetujui untuk pilihan dropdown arsip publik (AUD-H16: tanpa pending/rejected)
         $availablePeriods = $org->periods()
+            ->whereNotIn('status', ['pending', 'rejected'])
             ->orderBy('start_date', 'desc')
             ->get()
             ->map(function ($p) {
@@ -1065,7 +1063,10 @@ class PublicController extends Controller
         $selectedPeriod = null;
 
         if ($request->filled('period_id')) {
-            $selectedPeriod = $org->periods()->where('id', $request->period_id)->first();
+            $selectedPeriod = $org->periods()
+                ->whereNotIn('status', ['pending', 'rejected'])
+                ->where('id', $request->period_id)
+                ->first();
             if (!$selectedPeriod) {
                 abort(404, 'Periode kepengurusan yang diminta tidak ditemukan.');
             }
@@ -1236,17 +1237,27 @@ class PublicController extends Controller
             ->where('id', $id)
             ->firstOrFail();
 
+        // Prevent unauthenticated download of unpublished media library images/videos
+        if (str_starts_with($doc->mime_type ?? '', 'image/') || str_starts_with($doc->mime_type ?? '', 'video/')) {
+            abort(404, 'Dokumen tidak ditemukan.');
+        }
+
         if ($doc->visibility === 'internal') {
             abort(403, 'Dokumen ini bersifat internal organisasi dan tidak dapat diunduh oleh publik.');
         }
 
-        // Check if file exists in storage
+        if (!\App\Services\SecureFileUploadService::isSafeRelativePath($doc->path)) {
+            abort(404, 'Berkas fisik dokumen tidak valid.');
+        }
+
+        // Check if file exists in public storage
         if ($doc->path && \Illuminate\Support\Facades\Storage::disk('public')->exists($doc->path)) {
             $headers = [];
             if ($doc->mime_type) {
                 $headers['Content-Type'] = $doc->mime_type;
             }
-            return \Illuminate\Support\Facades\Storage::disk('public')->download($doc->path, $doc->filename, $headers);
+            $safeFilename = \App\Services\SecureFileUploadService::sanitizeDisplayFilename((string) $doc->filename);
+            return \Illuminate\Support\Facades\Storage::disk('public')->download($doc->path, $safeFilename, $headers);
         }
 
         abort(404, 'Berkas fisik dokumen tidak ditemukan di server.');
@@ -1297,7 +1308,7 @@ class PublicController extends Controller
             'judul' => $activity->judul,
             'deskripsi' => $activity->deskripsi,
             'tanggal_pelaksanaan' => $activity->tanggal_pelaksanaan ? Carbon::parse($activity->tanggal_pelaksanaan)->toDateString() : null,
-            'tempat' => $activity->tempat ?? 'Kampus ITI',
+            'tempat' => $activity->location ?: 'Kampus ITI',
             'published_at' => $activity->published_at?->toIso8601String() ?? $activity->created_at?->toIso8601String(),
             'organization' => $activity->organization ? [
                 'id' => $activity->organization->id,

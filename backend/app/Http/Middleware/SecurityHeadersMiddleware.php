@@ -18,7 +18,7 @@ class SecurityHeadersMiddleware
     public function handle(Request $request, Closure $next): Response
     {
         // 1. Mandatory HTTPS Redirection (Production or FORCE_HTTPS=true)
-        $forceHttps = app()->environment('production') || env('FORCE_HTTPS', false);
+        $forceHttps = app()->environment('production') || config('app.force_https');
         if ($forceHttps && !$request->secure()) {
             return redirect()->secure($request->getRequestUri(), 301);
         }

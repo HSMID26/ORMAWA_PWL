@@ -19,10 +19,23 @@ class DatabaseSeeder extends Seeder
      */
     public function run(): void
     {
-        // 1. Inisialisasi Canonical Permissions dan Roles Matrix (Single Source of Truth)
+        // 1. Inisialisasi Canonical Permissions dan Roles Matrix (aman dijalankan di production)
         \App\Http\Controllers\Api\RoleController::ensureDefaultPermissions();
 
-        // 2. Dummy Organisasi (HMPS Teknik Informatika)
+        // Seed Tags Global (aman untuk production)
+        foreach (['Mahasiswa', 'Prestasi', 'Kegiatan', 'Akademik', 'Workshop', 'Seminar', 'Teknologi', 'Kepanitiaan', 'Kompetisi'] as $tagName) {
+            \App\Models\Tag::firstOrCreate(
+                ['name' => $tagName],
+                ['slug' => \Illuminate\Support\Str::slug($tagName)]
+            );
+        }
+
+        // AUD-H14: Cegah pembuatan akun & password default hardcoded di lingkungan production.
+        if (app()->isProduction()) {
+            return;
+        }
+
+        // 2. Dummy Organisasi (HMPS Teknik Informatika — khusus non-production)
         $hmif = Organization::firstOrCreate(
             ['subdomain' => 'hmif'],
             [
@@ -44,14 +57,6 @@ class DatabaseSeeder extends Seeder
             Category::firstOrCreate(
                 ['organization_id' => $hmif->id, 'slug' => $category['slug']],
                 ['name' => $category['name']]
-            );
-        }
-
-        // Seed Tags Global
-        foreach (['Mahasiswa', 'Prestasi', 'Kegiatan', 'Akademik', 'Workshop', 'Seminar', 'Teknologi', 'Kepanitiaan', 'Kompetisi'] as $tagName) {
-            \App\Models\Tag::firstOrCreate(
-                ['name' => $tagName],
-                ['slug' => \Illuminate\Support\Str::slug($tagName)]
             );
         }
 

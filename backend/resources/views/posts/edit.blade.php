@@ -383,7 +383,7 @@
         import StarterKit from 'https://esm.sh/@tiptap/starter-kit';
         import Image from 'https://esm.sh/@tiptap/extension-image';
 
-        const rawContent = {!! json_encode($post->konten) !!};
+        const rawContent = @json($post->konten);
 
         const editor = new Editor({
             element: document.querySelector('#editor'),
@@ -561,15 +561,20 @@
                 card.className = `aspect-square rounded-xl overflow-hidden border-2 cursor-pointer relative group transition ${
                     isSelected ? 'border-indigo-600 ring-2 ring-indigo-500/50' : 'border-gray-200 dark:border-gray-700 hover:border-indigo-400'
                 }`;
-                card.innerHTML = `
-                    <img src="${item.url}" alt="${item.filename}" class="w-full h-full object-cover">
-                    <div class="absolute bottom-0 inset-x-0 bg-black/60 backdrop-blur-xs p-1 text-[9px] text-white truncate text-center">
-                        ${item.filename}
-                    </div>
-                    <div class="absolute top-1 right-1 ${isSelected ? 'block' : 'hidden'} bg-indigo-600 text-white rounded-full w-5 h-5 flex items-center justify-center text-xs font-bold shadow">
-                        ✓
-                    </div>
-                `;
+                const img = document.createElement('img');
+                img.src = item.url || '';
+                img.alt = item.filename || '';
+                img.className = 'w-full h-full object-cover';
+
+                const caption = document.createElement('div');
+                caption.className = 'absolute bottom-0 inset-x-0 bg-black/60 backdrop-blur-xs p-1 text-[9px] text-white truncate text-center';
+                caption.textContent = item.filename || '';
+
+                const badge = document.createElement('div');
+                badge.className = `absolute top-1 right-1 ${isSelected ? 'block' : 'hidden'} bg-indigo-600 text-white rounded-full w-5 h-5 flex items-center justify-center text-xs font-bold shadow`;
+                badge.textContent = '✓';
+
+                card.append(img, caption, badge);
                 card.onclick = () => selectItem(item);
                 card.ondblclick = () => {
                     selectItem(item);
