@@ -5,6 +5,12 @@
 
     RewriteEngine On
 
+    # Block direct access to hidden dotfiles (.env, .git, etc.)
+    RewriteRule (^|/)\. - [F,L]
+
+    # Block script execution inside public/storage/ uploads
+    RewriteRule ^storage/.*\.(php|phtml|php3|php4|php5|php7|php8|phar|pht|cgi|pl|py|sh|exe)$ - [F,NC,L]
+
     # Handle Authorization Header
     RewriteCond %{HTTP:Authorization} .
     RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]

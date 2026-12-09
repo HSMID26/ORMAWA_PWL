@@ -13,7 +13,12 @@ class ActivityWebController extends Controller
      */
     public function index()
     {
-        $activities = Activity::latest()->get(); 
+        $user = Auth::user();
+        if (!$user || (!$user->hasRole('Super Admin') && !$user->can('agenda.view'))) {
+            abort(403, 'Unauthorized. Anda tidak memiliki izin untuk melihat agenda kegiatan.');
+        }
+
+        $activities = Activity::latest()->get();
         return view('activities.index', compact('activities'));
     }
 
@@ -22,14 +27,25 @@ class ActivityWebController extends Controller
      */
     public function store(Request $request)
     {
+        $user = Auth::user();
+        if (!$user || (!$user->hasRole('Super Admin') && !$user->can('agenda.create'))) {
+            abort(403, 'Unauthorized. Anda tidak memiliki izin untuk membuat agenda kegiatan.');
+        }
+
         $validated = $request->validate([
             'title'       => 'required|string|max:255',
             'start_time'  => 'required|date',
             'end_time'    => 'nullable|date|after_or_equal:start_time',
             'location'    => 'nullable|string|max:255',
-            'status'      => 'required|string|in:upcoming,ongoing,completed,cancelled,draft,published',
+            'status'      => 'required|string|in:upcoming,ongoing,completed,cancelled,draft,review,published',
             'description' => 'nullable|string',
         ]);
+
+        $status = $validated['status'];
+        $canPublish = $user->hasRole('Super Admin') || $user->can('agenda.publish');
+        if (!$canPublish && !in_array($status, ['draft', 'review'], true)) {
+            $status = 'review';
+        }
 
         $activity = Activity::create([
             'user_id'             => Auth::id(),
@@ -41,7 +57,8 @@ class ActivityWebController extends Controller
             'start_time'          => $validated['start_time'],
             'tanggal_pelaksanaan' => $validated['start_time'],
             'end_time'            => $validated['end_time'] ?? null,
-            'status'              => $validated['status'],
+            'status'              => $status,
+            'published_at'        => $status === 'published' ? now() : null,
         ]);
 
         if ($request->wantsJson()) {
@@ -60,16 +77,30 @@ class ActivityWebController extends Controller
      */
     public function update(Request $request, string $id)
     {
+        $user = Auth::user();
+        if (!$user || (!$user->hasRole('Super Admin') && !$user->can('agenda.update'))) {
+            abort(403, 'Unauthorized. Anda tidak memiliki izin untuk mengubah agenda kegiatan.');
+        }
+
         $activity = Activity::findOrFail($id);
+        if (!$user->hasRole('Super Admin') && (int)$activity->organization_id !== (int)$user->organization_id) {
+            abort(403, 'Unauthorized.');
+        }
 
         $validated = $request->validate([
             'title'       => 'required|string|max:255',
             'start_time'  => 'required|date',
             'end_time'    => 'nullable|date|after_or_equal:start_time',
             'location'    => 'nullable|string|max:255',
-            'status'      => 'required|string|in:upcoming,ongoing,completed,cancelled,draft,published',
+            'status'      => 'required|string|in:upcoming,ongoing,completed,cancelled,draft,review,published',
             'description' => 'nullable|string',
         ]);
+
+        $status = $validated['status'];
+        $canPublish = $user->hasRole('Super Admin') || $user->can('agenda.publish');
+        if (!$canPublish && !in_array($status, ['draft', 'review'], true)) {
+            $status = $activity->status;
+        }
 
         $activity->update([
             'title'               => $validated['title'],
@@ -80,7 +111,7 @@ class ActivityWebController extends Controller
             'start_time'          => $validated['start_time'],
             'tanggal_pelaksanaan' => $validated['start_time'],
             'end_time'            => $validated['end_time'] ?? null,
-            'status'              => $validated['status'],
+            'status'              => $status,
         ]);
 
         if ($request->wantsJson()) {
@@ -99,7 +130,15 @@ class ActivityWebController extends Controller
      */
     public function destroy(string $id)
     {
+        $user = Auth::user();
+        if (!$user || (!$user->hasRole('Super Admin') && !$user->can('agenda.delete'))) {
+            abort(403, 'Unauthorized. Anda tidak memiliki izin untuk menghapus agenda kegiatan.');
+        }
+
         $activity = Activity::findOrFail($id);
+        if (!$user->hasRole('Super Admin') && (int)$activity->organization_id !== (int)$user->organization_id) {
+            abort(403, 'Unauthorized.');
+        }
         $activity->delete();
 
         if (request()->wantsJson()) {
@@ -117,8 +156,26 @@ class ActivityWebController extends Controller
      */
     public function icalFeed()
     {
-        // Ambil semua agenda kegiatan publik
-        $activities = Activity::withoutGlobalScopes()->latest()->get();
+        // Hanya agenda berstatus published dari organisasi aktif dengan portal publik & modul agenda aktif
+        $activities = Activity::withoutGlobalScopes()
+            ->with('organization:id,status,modul_aktif')
+            ->where('status', 'published')
+            ->whereHas('organization', function ($q) {
+                $q->where('status', 'active');
+            })
+            ->latest()
+            ->take(200)
+            ->get()
+            ->filter(function (Activity $act) {
+                $modules = $act->organization?->modul_aktif ?? [];
+                if (($modules['public_website_enabled'] ?? true) === false) {
+                    return false;
+                }
+                if (($modules['agenda'] ?? true) === false && ($modules['activities'] ?? true) === false) {
+                    return false;
+                }
+                return true;
+            });
 
         $ics  = "BEGIN:VCALENDAR\r\n";
         $ics .= "VERSION:2.0\r\n";

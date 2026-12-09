@@ -5,13 +5,16 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Services\ActivityLogService;
+use App\Services\SecureFileUploadService;
 use App\Services\SecurityMonitoringService;
 use App\Services\TotpService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rules\Password as PasswordRule;
 use Illuminate\Validation\ValidationException;
 
 class AuthController extends Controller
@@ -137,7 +140,8 @@ class AuthController extends Controller
             'code.required'      => 'Kode verifikasi wajib diisi.',
         ]);
 
-        $challenge = Cache::get('mfa_pending_' . $request->mfa_token);
+        $challengeKey = 'mfa_pending_' . $request->mfa_token;
+        $challenge = Cache::get($challengeKey);
         if (!$challenge || !isset($challenge['user_id'])) {
             throw ValidationException::withMessages([
                 'code' => ['Sesi verifikasi dua faktor telah kedaluwarsa atau tidak valid. Silakan login kembali.'],
@@ -146,16 +150,27 @@ class AuthController extends Controller
 
         $user = User::with(['organization', 'roles'])->find($challenge['user_id']);
         if (!$user || $user->status !== 'active') {
+            Cache::forget($challengeKey);
             throw ValidationException::withMessages([
                 'code' => ['Akun tidak aktif atau tidak ditemukan.'],
             ]);
+        }
+
+        // Re-check active organization status before completing MFA login
+        if ($user->organization_id && !$user->hasRole('Super Admin')) {
+            if (!$user->organization || $user->organization->status !== 'active') {
+                Cache::forget($challengeKey);
+                throw ValidationException::withMessages([
+                    'code' => ['Organisasi Anda sedang dinonaktifkan oleh Super Admin.'],
+                ]);
+            }
         }
 
         $inputCode = trim($request->code);
         $isValid = false;
         $usedRecovery = false;
 
-        // Anti-Replay Check (RFC 6238 Section 5.2): Cegah penggunaan ulang kode OTP yang sama
+        // Anti-Replay Check (RFC 6238 Section 5.2): Atomic lock preventing reuse of the same OTP
         $cleanOtp = preg_replace('/\D/', '', $inputCode);
         $replayKey = "mfa_otp_used_{$user->id}_{$cleanOtp}";
         if (strlen($cleanOtp) === 6 && Cache::has($replayKey)) {
@@ -166,31 +181,58 @@ class AuthController extends Controller
 
         // 1. Verify standard TOTP code (RFC 6238) with strict +/- 30s window
         if ($user->two_factor_secret && TotpService::verify($user->two_factor_secret, $inputCode, 1)) {
+            if (!Cache::add($replayKey, true, now()->addMinutes(2))) {
+                throw ValidationException::withMessages([
+                    'code' => ['Kode OTP ini sudah pernah digunakan. Mohon gunakan kode baru yang tampil di aplikasi autentikator Anda.'],
+                ]);
+            }
             $isValid = true;
-            Cache::put($replayKey, true, now()->addMinutes(2));
         }
 
-        // 2. Fallback: Verify recovery code if not standard TOTP
+        // 2. Fallback: Verify recovery code atomically with row lock
         if (!$isValid && is_array($user->two_factor_recovery_codes)) {
-            $remaining = TotpService::verifyAndConsumeRecoveryCode($user->two_factor_recovery_codes, $inputCode);
-            if ($remaining !== null) {
+            $remainingCount = DB::transaction(function () use ($user, $inputCode, &$isValid, &$usedRecovery) {
+                /** @var \App\Models\User|null $lockedUser */
+                $lockedUser = User::whereKey($user->id)->lockForUpdate()->first();
+                if (!$lockedUser || !is_array($lockedUser->two_factor_recovery_codes)) {
+                    return null;
+                }
+
+                $remaining = TotpService::verifyAndConsumeRecoveryCode($lockedUser->two_factor_recovery_codes, $inputCode);
+                if ($remaining === null) {
+                    return null;
+                }
+
+                $lockedUser->two_factor_recovery_codes = $remaining;
+                $lockedUser->save();
                 $isValid = true;
                 $usedRecovery = true;
-                $user->two_factor_recovery_codes = $remaining;
-                $user->save();
 
+                return count($remaining);
+            });
+
+            if ($usedRecovery && $remainingCount !== null) {
                 ActivityLogService::log(
                     'mfa_recovery_used',
                     'authentication',
                     'User login menggunakan salah satu kode pemulihan MFA',
                     $user,
-                    ['remaining_recovery_codes' => count($remaining)],
+                    ['remaining_recovery_codes' => $remainingCount],
                     clone $user
                 );
             }
         }
 
         if (!$isValid) {
+            // Track per-ticket failed attempts and invalidate challenge after 5 failures
+            $attempts = ((int) ($challenge['attempts'] ?? 0)) + 1;
+            if ($attempts >= 5) {
+                Cache::forget($challengeKey);
+            } else {
+                $challenge['attempts'] = $attempts;
+                Cache::put($challengeKey, $challenge, now()->addMinutes(5));
+            }
+
             SecurityMonitoringService::recordFailedLogin($user->email, $request->ip());
 
             ActivityLogService::log(
@@ -208,7 +250,7 @@ class AuthController extends Controller
         }
 
         // Consumed valid challenge
-        Cache::forget('mfa_pending_' . $request->mfa_token);
+        Cache::forget($challengeKey);
         SecurityMonitoringService::recordSuccessfulLogin($user->email, $request->ip());
 
         // Token Expiration
@@ -238,41 +280,45 @@ class AuthController extends Controller
     }
 
     /**
-     * Endpoint Setup MFA (Authenticated - Inisialisasi secret & recovery codes)
+     * Endpoint Setup MFA (Authenticated - Inisialisasi secret & recovery codes secara aman)
+     * Tidak menonaktifkan atau menimpa MFA aktif di DB sebelum konfirmasi OTP berhasil.
      */
     public function setupMfa(Request $request)
     {
         /** @var \App\Models\User $user */
         $user = $request->user();
 
+        // Prevent silent MFA disable/re-enrollment when MFA is already active without password re-authentication
+        if ($user->hasTwoFactorEnabled()) {
+            $password = $request->input('password') ?? $request->input('current_password');
+            if (empty($password) || !is_string($password) || !Hash::check($password, $user->password)) {
+                throw ValidationException::withMessages([
+                    'password' => ['MFA sudah aktif pada akun ini. Verifikasi kata sandi saat ini wajib dilakukan untuk mengatur ulang MFA.'],
+                ]);
+            }
+        }
+
         $secret = TotpService::generateSecret(16);
         $recoveryCodes = TotpService::generateRecoveryCodes(8);
         $hashedCodes = array_map([TotpService::class, 'hashRecoveryCode'], $recoveryCodes);
 
-        // Store unconfirmed secret on user
-        $user->two_factor_secret = $secret;
-        $user->two_factor_recovery_codes = $hashedCodes;
-        $user->two_factor_confirmed_at = null;
-        $user->save();
+        // Keep pending secret in short-lived cache so active MFA in DB is never silently disabled
+        Cache::put("mfa_setup_pending_{$user->id}", [
+            'secret'         => $secret,
+            'recovery_codes' => $hashedCodes,
+        ], now()->addMinutes(15));
 
         $company = config('app.name', 'CMS ORMAWA ITI');
         $otpAuthUrl = TotpService::getOtpAuthUrl($company, $user->email, $secret);
 
         ActivityLogService::log('mfa_setup', 'authentication', 'User menginisialisasi pendaftaran autentikasi dua faktor', $user);
 
-        $response = [
+        return response()->json([
             'status'         => 'success',
             'secret'         => $secret,
             'otpauth_url'    => $otpAuthUrl,
             'recovery_codes' => $recoveryCodes, // Plaintext shown once during setup
-        ];
-
-        // In local development / debug, provide current active OTP to assist quick testing
-        if (config('app.debug') || app()->environment('local')) {
-            $response['current_otp'] = TotpService::generateCode($secret);
-        }
-
-        return response()->json($response);
+        ]);
     }
 
     /**
@@ -289,7 +335,13 @@ class AuthController extends Controller
         /** @var \App\Models\User $user */
         $user = $request->user();
 
-        if (empty($user->two_factor_secret)) {
+        $pendingKey = "mfa_setup_pending_{$user->id}";
+        $pending = Cache::get($pendingKey);
+
+        $candidateSecret = is_array($pending) ? ($pending['secret'] ?? null) : (!$user->hasTwoFactorEnabled() ? $user->two_factor_secret : null);
+        $candidateCodes = is_array($pending) ? ($pending['recovery_codes'] ?? []) : (!$user->hasTwoFactorEnabled() ? ($user->two_factor_recovery_codes ?? []) : []);
+
+        if (empty($candidateSecret)) {
             return response()->json([
                 'status'  => 'error',
                 'message' => 'Silakan lakukan inisialisasi MFA terlebih dahulu.',
@@ -299,17 +351,17 @@ class AuthController extends Controller
         $inputCode = trim($request->code);
         $isValid = false;
 
-        // 1. Verify 6-digit TOTP code (RFC 6238) with extended tolerance window (+/- 5 minutes for initial setup)
-        if (TotpService::verify($user->two_factor_secret, $inputCode, 10)) {
+        // 1. Verify 6-digit TOTP code (RFC 6238) with bounded tolerance (+/- 60 seconds)
+        if (TotpService::verify($candidateSecret, $inputCode, 2)) {
             $isValid = true;
         }
 
         // 2. Fallback: Also accept single-use recovery code if clock desynchronized
-        if (!$isValid && is_array($user->two_factor_recovery_codes)) {
-            $remaining = TotpService::verifyAndConsumeRecoveryCode($user->two_factor_recovery_codes, $inputCode);
+        if (!$isValid && is_array($candidateCodes)) {
+            $remaining = TotpService::verifyAndConsumeRecoveryCode($candidateCodes, $inputCode);
             if ($remaining !== null) {
                 $isValid = true;
-                $user->two_factor_recovery_codes = $remaining;
+                $candidateCodes = $remaining;
             }
         }
 
@@ -319,8 +371,12 @@ class AuthController extends Controller
             ]);
         }
 
+        $user->two_factor_secret = $candidateSecret;
+        $user->two_factor_recovery_codes = $candidateCodes;
         $user->two_factor_confirmed_at = now();
         $user->save();
+
+        Cache::forget($pendingKey);
 
         ActivityLogService::log('mfa_enabled', 'authentication', 'User mengaktifkan autentikasi dua faktor (MFA/TOTP)', $user);
 
@@ -459,17 +515,26 @@ class AuthController extends Controller
         // Handle Avatar Upload if a file is provided
         if ($request->hasFile('avatar')) {
             $request->validate([
-                'avatar' => 'file|mimes:jpeg,jpg,png,webp|max:5120',
+                'avatar' => 'file|mimes:jpeg,jpg,png,webp,gif|max:5120',
             ], [
-                'avatar.mimes' => 'Format foto profil harus berupa JPG, JPEG, PNG, atau WEBP.',
+                'avatar.mimes' => 'Format foto profil harus berupa JPG, JPEG, PNG, WEBP, atau GIF.',
                 'avatar.max'   => 'Ukuran foto profil maksimal 5 MB.',
             ]);
 
-            $path = $request->file('avatar')->store('avatars', 'public');
-            $user->avatar = '/storage/' . $path;
+            $oldAvatar = $user->avatar;
+            $stored = SecureFileUploadService::storeSafeRasterImage(
+                $request->file('avatar'),
+                'avatars',
+                'avatar',
+                SecureFileUploadService::MAX_IMAGE_BYTES,
+                512
+            );
+            $user->avatar = '/storage/' . $stored['path'];
+            SecureFileUploadService::safeDeleteDiskPath($oldAvatar, 'avatars', 'public');
         } elseif ($request->has('avatar') && is_string($request->avatar)) {
-            // If empty string is passed explicitly, clear avatar
+            // If empty string is passed explicitly, clear avatar and delete old file
             if (empty(trim($request->avatar))) {
+                SecureFileUploadService::safeDeleteDiskPath($user->avatar, 'avatars', 'public');
                 $user->avatar = null;
             }
         }
@@ -486,6 +551,7 @@ class AuthController extends Controller
                 'email'              => $user->email,
                 'avatar'             => $user->avatar,
                 'role'               => $user->getRoleNames()->first(),
+                'permissions'        => $user->getAllPermissions()->pluck('name')->values(),
                 'organization'       => $user->organization,
                 'status'             => $user->status,
                 'two_factor_enabled' => $user->hasTwoFactorEnabled(),
@@ -504,7 +570,7 @@ class AuthController extends Controller
 
         $request->validate([
             'current_password' => 'required|string',
-            'password'         => 'required|string|min:8|confirmed',
+            'password'         => ['required', 'string', PasswordRule::defaults(), 'confirmed'],
         ], [
             'current_password.required' => 'Kata sandi saat ini wajib diisi.',
             'password.required'         => 'Kata sandi baru wajib diisi.',
@@ -593,7 +659,7 @@ class AuthController extends Controller
         $request->validate([
             'token'    => 'required|string',
             'email'    => 'required|email',
-            'password' => 'required|string|min:8|confirmed',
+            'password' => ['required', 'string', PasswordRule::defaults(), 'confirmed'],
         ], [
             'token.required'     => 'Token reset password tidak valid atau sudah kedaluwarsa.',
             'email.required'     => 'Email wajib diisi.',

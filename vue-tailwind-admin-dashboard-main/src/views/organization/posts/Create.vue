@@ -460,9 +460,12 @@
               {{ form.excerpt }}
             </p>
 
-            <div class="prose prose-sm dark:prose-invert max-w-none text-xs text-gray-800 dark:text-gray-200 leading-relaxed whitespace-pre-wrap">
-              {{ form.konten || 'Tuliskan konten artikel Anda di editor...' }}
-            </div>
+            <div
+              v-if="form.konten"
+              class="prose prose-sm dark:prose-invert max-w-none text-xs text-gray-800 dark:text-gray-200 leading-relaxed"
+              v-html="sanitizeHtml(form.konten)"
+            ></div>
+            <p v-else class="text-xs text-gray-400 italic">Tuliskan konten artikel Anda di editor...</p>
           </div>
         </div>
       </div>
@@ -483,6 +486,7 @@ import type { MediaItem } from '@/services/mediaService'
 import { useAuthStore } from '@/stores/auth'
 import { useToastStore } from '@/stores/toast'
 import { resolveImageUrl } from '@/utils/imageUrl'
+import { sanitizeHtml } from '@/utils/sanitize'
 import type { Category, Tag } from '@/types/api'
 import {
   PenToolIcon,
@@ -505,7 +509,9 @@ import {
   XIcon,
   ImageIcon,
   MonitorIcon,
-  SmartphoneIcon
+  SmartphoneIcon,
+  Trash2Icon,
+  PlusIcon
 } from 'lucide-vue-next'
 
 const router = useRouter()

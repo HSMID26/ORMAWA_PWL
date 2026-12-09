@@ -220,43 +220,43 @@
                       v-if="organization.instagram || organization.media_sosial?.instagram"
                       :href="getInstagramUrl(organization.instagram || organization.media_sosial?.instagram)"
                       target="_blank"
-                      rel="noopener"
+                      rel="noopener noreferrer"
                       class="inline-flex items-center px-2 py-0.5 rounded bg-gray-100 text-gray-700 hover:bg-pink-50 hover:text-pink-600 text-[11px] font-semibold transition"
                     >
                       Instagram
                     </a>
                     <a
-                      v-if="organization.media_sosial?.youtube"
-                      :href="organization.media_sosial.youtube"
+                      v-if="organization.media_sosial?.youtube && safeExternalUrl(organization.media_sosial.youtube) !== '#'"
+                      :href="safeExternalUrl(organization.media_sosial.youtube)"
                       target="_blank"
-                      rel="noopener"
+                      rel="noopener noreferrer"
                       class="inline-flex items-center px-2 py-0.5 rounded bg-gray-100 text-gray-700 hover:bg-red-50 hover:text-red-600 text-[11px] font-semibold transition"
                     >
                       YouTube
                     </a>
                     <a
-                      v-if="organization.media_sosial?.tiktok"
-                      :href="organization.media_sosial.tiktok"
+                      v-if="organization.media_sosial?.tiktok && safeExternalUrl(organization.media_sosial.tiktok) !== '#'"
+                      :href="safeExternalUrl(organization.media_sosial.tiktok)"
                       target="_blank"
-                      rel="noopener"
+                      rel="noopener noreferrer"
                       class="inline-flex items-center px-2 py-0.5 rounded bg-gray-100 text-gray-700 hover:bg-gray-200 text-[11px] font-semibold transition"
                     >
                       TikTok
                     </a>
                     <a
-                      v-if="organization.media_sosial?.linkedin"
-                      :href="organization.media_sosial.linkedin"
+                      v-if="organization.media_sosial?.linkedin && safeExternalUrl(organization.media_sosial.linkedin) !== '#'"
+                      :href="safeExternalUrl(organization.media_sosial.linkedin)"
                       target="_blank"
-                      rel="noopener"
+                      rel="noopener noreferrer"
                       class="inline-flex items-center px-2 py-0.5 rounded bg-gray-100 text-gray-700 hover:bg-blue-50 hover:text-blue-600 text-[11px] font-semibold transition"
                     >
                       LinkedIn
                     </a>
                     <a
-                      v-if="organization.website_eksternal || organization.media_sosial?.website"
-                      :href="organization.website_eksternal || organization.media_sosial?.website"
+                      v-if="(organization.website_eksternal || organization.media_sosial?.website) && safeExternalUrl(organization.website_eksternal || organization.media_sosial?.website) !== '#'"
+                      :href="safeExternalUrl(organization.website_eksternal || organization.media_sosial?.website)"
                       target="_blank"
-                      rel="noopener"
+                      rel="noopener noreferrer"
                       class="inline-flex items-center px-2 py-0.5 rounded bg-gray-100 text-gray-700 hover:bg-brand-50 hover:text-brand-600 text-[11px] font-semibold transition"
                     >
                       Website
@@ -509,6 +509,7 @@ import { ref, computed, watch, onMounted } from 'vue'
 import { publicService } from '@/services/publicService'
 import { useSeoMeta } from '@/composables/useSeoMeta'
 import { resolveImageUrl } from '@/utils/imageUrl'
+import { safeExternalUrl } from '@/utils/sanitize'
 import type {
   PublicOrganization,
   PublicArticle,
@@ -627,13 +628,15 @@ const formatJenis = (jenis?: string) => {
 
 const getInstagramUrl = (handle?: string) => {
   if (!handle) return '#'
-  if (handle.startsWith('http')) return handle
-  const clean = handle.replace(/^@/, '')
-  return `https://instagram.com/${clean}`
+  const trimmed = handle.trim()
+  if (/^https?:\/\//i.test(trimmed)) return safeExternalUrl(trimmed)
+  if (trimmed.includes(':')) return '#'
+  const clean = trimmed.replace(/^@/, '')
+  return `https://instagram.com/${encodeURIComponent(clean)}`
 }
 
 const getWhatsAppUrl = (phone?: string | null, waLink?: string | null) => {
-  if (waLink && waLink.startsWith('http')) return waLink
+  if (waLink && /^https?:\/\//i.test(waLink.trim())) return safeExternalUrl(waLink)
   const raw = phone || waLink || ''
   const clean = raw.replace(/\D/g, '')
   const intl = clean.startsWith('0') ? '62' + clean.substring(1) : clean

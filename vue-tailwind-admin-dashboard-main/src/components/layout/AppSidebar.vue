@@ -332,7 +332,7 @@ const menuGroups = computed<MenuGroup[]>(() => {
   if (authStore.hasPermission('announcements.view')) {
     contentItems.push({ icon: MessageSquareIcon, name: 'Pengumuman', path: '/organization/announcements' })
   }
-  if (authStore.hasPermission('gallery.view') || role === 'Admin Organisasi' || role === 'Editor') {
+  if (authStore.hasPermission('gallery.view')) {
     contentItems.push({ icon: FolderArchiveIcon, name: 'Media Library', path: '/organization/media' })
     contentItems.push({ icon: ImageIcon, name: 'Galeri Publik', path: '/organization/gallery' })
   }

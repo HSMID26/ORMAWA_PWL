@@ -13,8 +13,13 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
-        // Trust all proxies (essential for Cloudflare, Nginx, Docker SSL termination)
-        $middleware->trustProxies(at: '*');
+        // AUD-M01: hanya percayai proxy yang dideklarasikan di TRUSTED_PROXIES (comma-separated / '*').
+        $trustedProxies = env('TRUSTED_PROXIES');
+        if (is_string($trustedProxies) && trim($trustedProxies) !== '') {
+            $middleware->trustProxies(at: trim($trustedProxies) === '*'
+                ? '*'
+                : array_map('trim', explode(',', $trustedProxies)));
+        }
 
         // Global Security Headers & HTTPS Enforcement
         $middleware->append(\App\Http\Middleware\SecurityHeadersMiddleware::class);

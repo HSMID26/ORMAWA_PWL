@@ -28,7 +28,7 @@ Route::post('/reset-password', [AuthController::class, 'resetPassword'])->middle
 Route::post('/register/organization', [\App\Http\Controllers\Api\OrganizationRegistrationController::class, 'store'])->middleware('throttle:10,1');
 Route::post('/organization-registrations', [\App\Http\Controllers\Api\OrganizationRegistrationController::class, 'store'])->middleware('throttle:10,1');
 
-Route::prefix('public')->group(function () {
+Route::prefix('public')->middleware('throttle:120,1')->group(function () {
     Route::get('/home', [PublicController::class, 'home']);
     Route::get('/organizations', [PublicController::class, 'organizations']);
     Route::get('/articles', [PublicController::class, 'globalArticles']);
@@ -64,10 +64,6 @@ Route::prefix('public')->group(function () {
     Route::post('/mfa/disable', [AuthController::class, 'disableMfa'])->middleware('throttle:5,1');
     Route::post('/mfa/recovery-codes', [AuthController::class, 'regenerateRecoveryCodes'])->middleware('throttle:5,1');
 
-    // API Media Library Management
-    Route::get('/media', [MediaController::class, 'index']);
-    Route::post('/upload-image', [MediaController::class, 'upload']);
-    Route::delete('/media/{id}', [MediaController::class, 'destroy']);
     Route::post('/logout', [AuthController::class, 'logout']);
 
     // Super Admin Dashboard Summary
@@ -154,6 +150,7 @@ Route::prefix('public')->group(function () {
     // Documents Management
     Route::get('/documents', [MediaController::class, 'listDocuments'])->name('api.documents.index');
     Route::post('/documents', [MediaController::class, 'uploadDocument'])->name('api.documents.store');
+    Route::get('/documents/{id}/download', [MediaController::class, 'downloadDocument'])->name('api.documents.download');
     Route::put('/documents/{id}', [MediaController::class, 'update'])->name('api.documents.update');
     Route::patch('/documents/{id}', [MediaController::class, 'update'])->name('api.documents.update.patch');
     Route::delete('/documents/{id}', [MediaController::class, 'destroy'])->name('api.documents.destroy');

@@ -264,10 +264,13 @@ class OrganizationPeriodController extends Controller
         }
 
         return DB::transaction(function () use ($id) {
-            $period = OrganizationPeriod::with('organization.users')->findOrFail($id);
+            $period = OrganizationPeriod::with('organization.users')->lockForUpdate()->findOrFail($id);
 
             if ($period->status === 'active') {
                 return response()->json(['message' => 'Periode ini sudah aktif.'], 422);
+            }
+            if ($period->status === 'rejected') {
+                return response()->json(['message' => 'Periode yang sudah ditolak tidak dapat disetujui.'], 422);
             }
 
             // Deactivate any currently active periods for this organization
@@ -317,7 +320,11 @@ class OrganizationPeriodController extends Controller
         }
 
         return DB::transaction(function () use ($id) {
-            $period = OrganizationPeriod::with('organization.users')->findOrFail($id);
+            $period = OrganizationPeriod::with('organization.users')->lockForUpdate()->findOrFail($id);
+
+            if ($period->status === 'rejected') {
+                return response()->json(['message' => 'Periode yang sudah ditolak tidak dapat diaktifkan.'], 422);
+            }
 
             // Deactivate any currently active periods for this organization
             OrganizationPeriod::where('organization_id', $period->organization_id)

@@ -154,10 +154,10 @@
             </thead>
             <tbody class="divide-y divide-gray-100 dark:divide-gray-800 text-sm">
               <tr v-for="ann in filteredAnnouncements" :key="ann.id" class="hover:bg-gray-50/50 dark:hover:bg-white/[0.02]">
-                <td class="px-4 py-3 font-medium text-gray-900 dark:text-white">{{ ann.judul }}</td>
+                <td class="px-4 py-3 font-medium text-gray-900 dark:text-white">{{ ann.title || ann.judul || '-' }}</td>
                 <td class="px-4 py-3 text-xs text-gray-700 dark:text-gray-300">{{ ann.organization?.nama || '-' }}</td>
                 <td class="px-4 py-3">
-                  <span class="rounded-md bg-yellow-50 px-2 py-0.5 text-xs font-semibold text-yellow-700 dark:bg-yellow-950/40 dark:text-yellow-300">{{ ann.prioritas || 'Normal' }}</span>
+                  <span class="rounded-md bg-yellow-50 px-2 py-0.5 text-xs font-semibold text-yellow-700 dark:bg-yellow-950/40 dark:text-yellow-300">{{ ann.priority || ann.prioritas || 'Normal' }}</span>
                 </td>
                 <td class="px-4 py-3">
                   <span :class="getStatusBadgeClass(ann.status)">{{ ann.status }}</span>
@@ -251,7 +251,7 @@
 
         <div class="border-t pt-3 dark:border-gray-700">
           <label class="block text-xs font-semibold text-gray-500 mb-2">Konten Lengkap:</label>
-          <div class="prose prose-sm dark:prose-invert max-w-none rounded-xl bg-gray-50 p-4 dark:bg-gray-800" v-html="activePost?.konten"></div>
+          <div class="prose prose-sm dark:prose-invert max-w-none rounded-xl bg-gray-50 p-4 dark:bg-gray-800" v-html="sanitizeHtml(activePost?.konten)"></div>
         </div>
 
         <div class="flex justify-end pt-2">
@@ -268,6 +268,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue'
 import { EyeIcon, FileTextIcon } from 'lucide-vue-next'
+import { sanitizeHtml } from '@/utils/sanitize'
 import AdminLayout from '@/components/layout/AdminLayout.vue'
 import { resolveImageUrl } from '@/utils/imageUrl'
 import PageBreadcrumb from '@/components/common/PageBreadcrumb.vue'
@@ -369,7 +370,8 @@ const filteredActivities = computed(() => {
 const filteredAnnouncements = computed(() => {
   return announcements.value.filter((an) => {
     const search = searchQuery.value.toLowerCase().trim()
-    const matchSearch = !search || (an.judul && an.judul.toLowerCase().includes(search))
+    const annTitle = (an.title || an.judul || '').toLowerCase()
+    const matchSearch = !search || annTitle.includes(search)
     const orgId = an.organization_id ?? an.organization?.id
     const matchOrg = selectedOrgId.value === null || orgId === selectedOrgId.value
     const matchStatus = !selectedStatus.value || an.status === selectedStatus.value

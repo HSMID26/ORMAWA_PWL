@@ -244,12 +244,6 @@ const router = createRouter({
       redirect: '/super-admin/periods',
     },
     {
-      path: '/super-admin/roles',
-      name: 'super-admin-roles',
-      component: () => import('@/views/super-admin/roles/List.vue'),
-      meta: { requiresAuth: true, roles: ['Super Admin'], title: 'Role & Hak Akses' },
-    },
-    {
       path: '/super-admin/settings',
       name: 'super-admin-settings',
       component: () => import('@/views/super-admin/settings/PlatformSettings.vue'),
@@ -284,19 +278,19 @@ const router = createRouter({
       path: '/organization/content',
       name: 'organization-content',
       component: () => import('@/views/organization/content/List.vue'),
-      meta: { requiresAuth: true, roles: ['Admin Organisasi', 'Editor', 'Kontributor'], title: 'Konten' },
+      meta: { requiresAuth: true, roles: ['Admin Organisasi', 'Editor', 'Kontributor'], permission: 'posts.view', title: 'Konten' },
     },
     {
       path: '/organization/content/create',
       name: 'organization-content-create',
       component: () => import('@/views/organization/content/Create.vue'),
-      meta: { requiresAuth: true, roles: ['Admin Organisasi', 'Editor', 'Kontributor'], title: 'Buat Konten' },
+      meta: { requiresAuth: true, roles: ['Admin Organisasi', 'Editor', 'Kontributor'], permission: 'posts.create', title: 'Buat Konten' },
     },
     {
       path: '/organization/content/edit/:type/:id',
       name: 'organization-content-edit',
       component: () => import('@/views/organization/content/Edit.vue'),
-      meta: { requiresAuth: true, roles: ['Admin Organisasi', 'Editor', 'Kontributor'], title: 'Edit Konten' },
+      meta: { requiresAuth: true, roles: ['Admin Organisasi', 'Editor', 'Kontributor'], permission: 'posts.update', title: 'Edit Konten' },
     },
 
     // ─── Legacy Routes (Redirected) ─────────────────────────
@@ -489,8 +483,17 @@ router.beforeEach(async (to, _from, next) => {
     }
 
     const allowedRoles = to.meta.roles as string[] | undefined
-    if (allowedRoles && authStore.role && authStore.role !== 'Super Admin' && !allowedRoles.includes(authStore.role)) {
-      return next({ name: 'organization-dashboard', replace: true })
+    if (allowedRoles) {
+      if (!authStore.role) {
+        return next({ name: 'login', replace: true })
+      }
+      // Enforce strict separation: Super Admin without an organization cannot enter tenant-only /organization/* routes
+      if (authStore.role === 'Super Admin' && !allowedRoles.includes('Super Admin') && to.path.startsWith('/organization/')) {
+        return next({ name: 'super-admin-dashboard', replace: true })
+      }
+      if (authStore.role !== 'Super Admin' && !allowedRoles.includes(authStore.role)) {
+        return next({ name: 'organization-dashboard', replace: true })
+      }
     }
 
     // Dynamic Permission Enforcement (Super Admin retains global governance authority)

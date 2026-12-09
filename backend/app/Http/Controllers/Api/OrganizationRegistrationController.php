@@ -107,8 +107,8 @@ class OrganizationRegistrationController extends Controller
         if ($request->has('status')) {
             $query->where('status', $request->status);
         } else {
-            // Default to pending first, but if want to just show all, we can order by
-            $query->orderByRaw("FIELD(status, 'pending', 'approved', 'rejected')");
+            // ANSI SQL CASE agar kompatibel dengan SQLite dan MySQL (AUD-H11)
+            $query->orderByRaw("CASE status WHEN 'pending' THEN 1 WHEN 'approved' THEN 2 WHEN 'rejected' THEN 3 ELSE 4 END");
         }
 
         if ($request->has('search')) {
@@ -243,11 +243,11 @@ class OrganizationRegistrationController extends Controller
                     'organization_id' => $user->organization_id
                 ]
             ]);
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             DB::rollBack();
+            report($e);
             return response()->json([
                 'message' => 'Terjadi kesalahan saat menyetujui pendaftaran.',
-                'error' => $e->getMessage()
             ], 500);
         }
     }

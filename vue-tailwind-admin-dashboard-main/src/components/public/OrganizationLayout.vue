@@ -47,7 +47,9 @@
     <template v-else>
       <OrganizationNavbar :organization="org" />
       <main id="main-content" class="flex-grow">
-        <router-view :organization="org" />
+        <slot :organization="org">
+          <router-view :organization="org" />
+        </slot>
       </main>
       <PublicFooter :organization="org" />
     </template>
@@ -55,14 +57,22 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
+import { usePublicStore } from '@/stores/public'
 import { publicService } from '@/services/publicService'
+import { isValidGaTrackingId } from '@/utils/sanitize'
 import OrganizationNavbar from '@/components/public/OrganizationNavbar.vue'
 import PublicFooter from '@/components/public/PublicFooter.vue'
 import type { PublicOrganization } from '@/types/public'
 
+const props = defineProps<{
+  tenantSlug?: string | null
+}>()
+
 const route = useRoute()
+const publicStore = usePublicStore()
+const activeSlug = computed(() => (route.params.slug as string) || props.tenantSlug || publicStore.currentTenantSlug || '')
 const org = ref<PublicOrganization | null>(null)
 const isLoading = ref(true)
 const error = ref<string | null>(null)
@@ -76,6 +86,11 @@ const injectGoogleAnalytics = (trackingId?: string | null) => {
   }
 
   const cleanId = trackingId.trim()
+  // Strict allowlist regex check to prevent Stored XSS via ga_tracking_id
+  if (!isValidGaTrackingId(cleanId)) {
+    return
+  }
+
   const scriptGtag = document.createElement('script')
   scriptGtag.async = true
   scriptGtag.src = `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(cleanId)}`
@@ -88,13 +103,13 @@ const injectGoogleAnalytics = (trackingId?: string | null) => {
     window.dataLayer = window.dataLayer || [];
     function gtag(){dataLayer.push(arguments);}
     gtag('js', new Date());
-    gtag('config', '${cleanId}');
+    gtag('config', ${JSON.stringify(cleanId)});
   `
   document.head.appendChild(scriptInit)
 }
 
 const loadOrg = async () => {
-  const slug = (route.params.slug as string) || ''
+  const slug = activeSlug.value
   if (!slug) {
     isLoading.value = false
     error.value = 'Organisasi tidak ditentukan.'
@@ -106,14 +121,14 @@ const loadOrg = async () => {
     const data = await publicService.getOrganizationBySlug(slug)
     org.value = data
     injectGoogleAnalytics(data?.ga_tracking_id)
-  } catch (err: any) {
-    error.value = err.message || 'Gagal memuat profil organisasi.'
+  } catch (err: unknown) {
+    error.value = (err as { message?: string })?.message || 'Gagal memuat profil organisasi.'
   } finally {
     isLoading.value = false
   }
 }
 
-watch(() => route.params.slug, () => {
+watch(activeSlug, () => {
   loadOrg()
 })
 

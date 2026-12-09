@@ -72,6 +72,9 @@ class OrganizationPeriod extends Model
         if ($this->status === 'pending') {
             return 'pending';
         }
+        if ($this->status === 'expired') {
+            return 'expired';
+        }
 
         $tz = config('app.timezone', 'Asia/Jakarta');
         $today = Carbon::today($tz);
@@ -119,7 +122,7 @@ class OrganizationPeriod extends Model
      */
     public function isOngoing(): bool
     {
-        if (in_array($this->status, ['rejected', 'pending'])) {
+        if (in_array($this->status, ['rejected', 'pending', 'expired'], true)) {
             return false;
         }
 
@@ -147,6 +150,9 @@ class OrganizationPeriod extends Model
     {
         if ($this->status === 'rejected') {
             return false;
+        }
+        if ($this->status === 'expired') {
+            return true;
         }
 
         $tz = config('app.timezone', 'Asia/Jakarta');

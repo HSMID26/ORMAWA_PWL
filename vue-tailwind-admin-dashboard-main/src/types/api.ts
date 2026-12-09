@@ -163,8 +163,11 @@ export interface Activity {
 
 export interface Announcement {
   id: number
-  judul: string
+  title?: string
+  judul?: string
+  content?: string
   konten?: string
+  priority?: string
   prioritas?: string
   status: string
   user_id?: number

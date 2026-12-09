@@ -17,7 +17,10 @@ class OrganizationWebController extends Controller
     {
         /** @var \App\Models\User $user */
         $user = Auth::user();
-        
+        if (!$user || (!$user->hasRole('Super Admin') && !$user->can('organizations.manage'))) {
+            abort(403, 'Unauthorized. Anda tidak memiliki izin untuk mengelola pengaturan organisasi.');
+        }
+
         $organization = $user->organization;
 
         // Jika Super Admin tidak punya organisasi terikat, ambil organisasi pertama atau izinkan pilih
@@ -60,6 +63,10 @@ class OrganizationWebController extends Controller
     {
         /** @var \App\Models\User $user */
         $user = Auth::user();
+        if (!$user || (!$user->hasRole('Super Admin') && !$user->can('organizations.manage'))) {
+            abort(403, 'Unauthorized. Anda tidak memiliki izin untuk mengubah pengaturan organisasi.');
+        }
+
         $organization = $user->organization;
 
         if (!$organization && $user->hasRole('Super Admin')) {
@@ -73,19 +80,18 @@ class OrganizationWebController extends Controller
         $request->validate([
             'nama'            => 'required|string|max:255',
             'jenis'           => 'required|in:HMPS,UKM,BEM,Senat,Lainnya',
-            'warna_tema'      => 'required|string|max:10',
+            'warna_tema'      => ['required', 'string', 'regex:/^#[0-9a-fA-F]{3,8}$/'],
             'email'           => 'nullable|email|max:255',
             'telepon'         => 'nullable|string|max:50',
             'alamat'          => 'nullable|string|max:500',
-            'logo'            => 'nullable|image|mimes:jpeg,png,jpg,gif,svg,webp|max:5120',
+            'logo'            => 'nullable|image|mimes:jpeg,png,jpg,gif,webp|max:5120',
             'modul_aktif'     => 'nullable|array',
             'label_menu'      => 'nullable|array',
             'media_sosial'    => 'nullable|array',
-            'ga_tracking_id'  => 'nullable|string|max:50',
+            'ga_tracking_id'  => ['nullable', 'string', 'max:50', 'regex:/^(G-[A-Z0-9]{4,20}|UA-\d{4,10}-\d{1,4})$/'],
         ]);
 
         $updateData = [
-            'nama'           => $request->nama,
             'jenis'          => $request->jenis,
             'warna_tema'     => $request->warna_tema,
             'email'          => $request->filled('email') ? trim($request->email) : null,
@@ -94,25 +100,33 @@ class OrganizationWebController extends Controller
             'ga_tracking_id' => $request->filled('ga_tracking_id') ? trim($request->ga_tracking_id) : null,
         ];
 
-        // Process Logo Upload
-        if ($request->hasFile('logo')) {
-            // Delete old logo if exists
-            if ($organization->logo && Storage::disk('public')->exists($organization->logo)) {
-                Storage::disk('public')->delete($organization->logo);
-            }
-
-            $path = $request->file('logo')->store('organization-logos', 'public');
-            $updateData['logo'] = $path;
+        if ($user->hasRole('Super Admin')) {
+            $updateData['nama'] = $request->nama;
         }
 
-        // Process Modul Aktif (Switches)
-        $modules = [
+        // Process Logo Upload
+        if ($request->hasFile('logo')) {
+            \App\Services\SecureFileUploadService::safeDeleteDiskPath($organization->logo, 'organizations/logos', 'public');
+            \App\Services\SecureFileUploadService::safeDeleteDiskPath($organization->logo, 'organization-logos', 'public');
+
+            $stored = \App\Services\SecureFileUploadService::storeSafeRasterImage(
+                $request->file('logo'),
+                'organizations/logos',
+                'logo',
+                \App\Services\SecureFileUploadService::MAX_IMAGE_BYTES,
+                1024
+            );
+            $updateData['logo'] = '/storage/' . $stored['path'];
+        }
+
+        // Process Modul Aktif (merge with existing keys to preserve modern SPA keys)
+        $modules = array_merge($organization->modul_aktif ?? [], [
             'posts'         => $request->has('modul_aktif.posts'),
             'activities'    => $request->has('modul_aktif.activities'),
             'committees'    => $request->has('modul_aktif.committees'),
             'media'         => $request->has('modul_aktif.media'),
             'announcements' => $request->has('modul_aktif.announcements'),
-        ];
+        ]);
         $updateData['modul_aktif'] = $modules;
 
         // Process Custom Menu Labels

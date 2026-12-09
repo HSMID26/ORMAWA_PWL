@@ -357,30 +357,9 @@ class CommitteeController extends Controller
             if ($desiredStatus === 'active' && $memberModel->status !== 'active') {
                 abort(422, 'Anggota ini berstatus ' . $memberModel->status . '. Aktifkan status anggota terlebih dahulu sebelum menugaskan ke kepengurusan aktif.');
             }
-        } else if ($request->filled('name')) {
-            // Jika name dikirim tanpa member_id, cari apakah anggota dengan nama ini sudah ada di organisasi
-            $existingMember = Member::where('organization_id', $organizationId)
-                ->where('name', trim($request->name))
-                ->first();
-
-            if ($existingMember) {
-                $memberModel = $existingMember;
-                $request->merge(['member_id' => $existingMember->id]);
-            } else {
-                // Buat entitas member otomatis agar tidak ada pengurus liar tanpa entitas anggota
-                $tempNim = 'AUTO' . date('ymd') . rand(100, 999);
-                $memberModel = Member::create([
-                    'organization_id' => $organizationId,
-                    'name'            => trim($request->name),
-                    'nim'             => $tempNim,
-                    'status'          => 'active',
-                    'notes'           => 'Dibuat otomatis dari penambahan pengurus',
-                ]);
-                $request->merge(['member_id' => $memberModel->id]);
-            }
         }
 
-        // Validasi keunikan Ketua per periode
+        // Validasi keunikan Ketua per periode (sebelum membuat Member otomatis agar tidak orphan — AUD-H15)
         $positionTrimmed = trim($request->position);
         if (in_array(strtolower($positionTrimmed), ['ketua', 'ketua umum', 'presiden'], true) && ($request->status ?? 'active') === 'active') {
             $periodIdToCheck = $request->organization_period_id;
@@ -435,39 +414,70 @@ class CommitteeController extends Controller
             }
         }
 
-        $photoPath = null;
-        if ($request->hasFile('photo')) {
-            $photoPath = $request->file('photo')->store('committees', 'public');
-        }
+        // Buat Member otomatis hanya setelah seluruh validasi lolos & dalam DB::transaction (AUD-H15)
+        $committee = \Illuminate\Support\Facades\DB::transaction(function () use (
+            $request, $organizationId, &$memberModel, $targetUserId, $positionTrimmed, $periodModel, $user
+        ) {
+            if (!$memberModel && $request->filled('name')) {
+                $existingMember = Member::where('organization_id', $organizationId)
+                    ->where('name', trim($request->name))
+                    ->first();
 
-        $periodString = $request->period;
-        if ($periodModel && !$periodString) {
-            $periodString = $periodModel->period_name;
-        }
+                if ($existingMember) {
+                    $memberModel = $existingMember;
+                } else {
+                    $tempNim = 'AUTO' . date('ymd') . strtoupper(\Illuminate\Support\Str::random(4));
+                    $memberModel = Member::create([
+                        'organization_id' => $organizationId,
+                        'name'            => trim($request->name),
+                        'nim'             => $tempNim,
+                        'status'          => 'active',
+                        'notes'           => 'Dibuat otomatis dari penambahan pengurus',
+                    ]);
+                }
+            }
 
-        $committeeName = trim($memberModel ? $memberModel->name : ($request->name ?? ''));
-        $statusMode = $request->input('status_mode', 'auto');
-        $statusReason = $request->input('status_reason');
+            $photoPath = null;
+            if ($request->hasFile('photo')) {
+                $stored = \App\Services\SecureFileUploadService::storeSafeRasterImage(
+                    $request->file('photo'),
+                    'committees',
+                    'photo',
+                    3 * 1024 * 1024,
+                    1024
+                );
+                $photoPath = $stored['path'];
+            }
 
-        $committee = Committee::create([
-            'organization_id'        => $organizationId,
-            'organization_period_id' => $request->organization_period_id,
-            'member_id'              => $memberModel?->id ?? $request->member_id,
-            'user_id'                => $targetUserId,
-            'name'                   => $committeeName,
-            'position'               => $positionTrimmed,
-            'department'             => $request->department ? trim($request->department) : null,
-            'period'                 => $periodString ?? '-',
-            'start_date'             => $request->start_date ?? $periodModel?->start_date,
-            'end_date'               => $request->end_date ?? $periodModel?->end_date,
-            'notes'                  => $request->notes,
-            'photo'                  => $photoPath,
-            'status'                 => $request->status ?? 'active',
-            'status_mode'            => $statusMode,
-            'status_reason'          => $statusReason,
-            'status_changed_by'      => $statusMode === 'manual' ? $user->id : null,
-            'status_changed_at'      => $statusMode === 'manual' ? now() : null,
-        ]);
+            $periodString = $request->period;
+            if ($periodModel && !$periodString) {
+                $periodString = $periodModel->period_name;
+            }
+
+            $committeeName = trim($memberModel ? $memberModel->name : ($request->name ?? ''));
+            $statusMode = $request->input('status_mode', 'auto');
+            $statusReason = $request->input('status_reason');
+
+            return Committee::create([
+                'organization_id'        => $organizationId,
+                'organization_period_id' => $request->organization_period_id,
+                'member_id'              => $memberModel?->id ?? $request->member_id,
+                'user_id'                => $targetUserId,
+                'name'                   => $committeeName,
+                'position'               => $positionTrimmed,
+                'department'             => $request->department ? trim($request->department) : null,
+                'period'                 => $periodString ?? '-',
+                'start_date'             => $request->start_date ?? $periodModel?->start_date,
+                'end_date'               => $request->end_date ?? $periodModel?->end_date,
+                'notes'                  => $request->notes,
+                'photo'                  => $photoPath,
+                'status'                 => $request->status ?? 'active',
+                'status_mode'            => $statusMode,
+                'status_reason'          => $statusReason,
+                'status_changed_by'      => $statusMode === 'manual' ? $user->id : null,
+                'status_changed_at'      => $statusMode === 'manual' ? now() : null,
+            ]);
+        });
 
         ActivityLogService::log(
             'committee_created',
@@ -481,7 +491,7 @@ class CommitteeController extends Controller
                 'name'                   => $committee->name,
                 'position'               => $committee->position,
                 'organization_period_id' => $committee->organization_period_id,
-                'status_mode'            => $statusMode,
+                'status_mode'            => $committee->status_mode,
                 'status'                 => $committee->status,
             ]
         );
@@ -613,8 +623,11 @@ class CommitteeController extends Controller
 
         $targetMode = $request->status_mode ?? $committee->status_mode ?? 'auto';
         if ($targetMode === 'auto') {
-            $updateData['status'] = 'active';
             $updateData['status_mode'] = 'auto';
+            // Hanya kembalikan ke 'active' jika user tidak secara eksplisit mengirim status 'inactive' (AUD-H15)
+            if ($request->input('status') !== 'inactive' && $committee->status_mode === 'manual') {
+                $updateData['status'] = 'active';
+            }
         }
 
         // Tangani perubahan status manual vs otomatis
@@ -627,10 +640,15 @@ class CommitteeController extends Controller
         }
 
         if ($request->hasFile('photo')) {
-            if ($committee->photo && Storage::disk('public')->exists($committee->photo)) {
-                Storage::disk('public')->delete($committee->photo);
-            }
-            $updateData['photo'] = $request->file('photo')->store('committees', 'public');
+            \App\Services\SecureFileUploadService::safeDeleteDiskPath($committee->photo, 'committees', 'public');
+            $stored = \App\Services\SecureFileUploadService::storeSafeRasterImage(
+                $request->file('photo'),
+                'committees',
+                'photo',
+                3 * 1024 * 1024,
+                1024
+            );
+            $updateData['photo'] = $stored['path'];
         }
 
         if ($request->has('organization_period_id') && !$request->has('period') && $periodModel) {
@@ -677,9 +695,7 @@ class CommitteeController extends Controller
             abort(403, 'Unauthorized. Anda tidak dapat menghapus pengurus organisasi lain.');
         }
 
-        if ($committee->photo && Storage::disk('public')->exists($committee->photo)) {
-            Storage::disk('public')->delete($committee->photo);
-        }
+        \App\Services\SecureFileUploadService::safeDeleteDiskPath($committee->photo, 'committees', 'public');
 
         $committeeName = $committee->name;
         $committee->delete();

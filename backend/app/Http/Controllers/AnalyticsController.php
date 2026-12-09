@@ -18,14 +18,25 @@ class AnalyticsController extends Controller
     {
         /** @var \App\Models\User $user */
         $user = Auth::user();
+        if (!$user) {
+            abort(401, 'Unauthenticated.');
+        }
 
-        // Multi-tenant scoping
-        $isSuperAdmin = $user && $user->hasRole('Super Admin');
-        
+        // Multi-tenant & RBAC scoping
+        $isSuperAdmin = $user->hasRole('Super Admin');
+        if (!$isSuperAdmin && !$user->can('organizations.view') && !$user->can('organizations.manage') && !$user->can('activity_logs.view')) {
+            abort(403, 'Unauthorized. Anda tidak memiliki izin untuk melihat analitik organisasi.');
+        }
+
         if ($isSuperAdmin && $request->filled('organization_id')) {
-            $orgId = $request->organization_id;
+            $orgId = (int) $request->organization_id;
+        } elseif ($isSuperAdmin) {
+            $orgId = $user->organization_id ? (int) $user->organization_id : (int) (Organization::first()?->id ?? 0);
         } else {
-            $orgId = $user->organization_id ?? Organization::first()?->id ?? 1;
+            if (!$user->organization_id) {
+                abort(403, 'Unauthorized. Akun tidak terasosiasi dengan organisasi.');
+            }
+            $orgId = (int) $user->organization_id;
         }
 
         $setting = Organization::find($orgId);
@@ -51,23 +62,25 @@ class AnalyticsController extends Controller
             ->take(5)
             ->get();
 
-        // 4. Data Grafik Tren 7 Hari Terakhir
+        // 4. Data Grafik Tren 7 Hari Terakhir (1 query agregasi GROUP BY — AUD-H12)
+        $startOfWindow = now()->subDays(6)->startOfDay();
+        $dailyStats = PageView::where('organization_id', $orgId)
+            ->where('created_at', '>=', $startOfWindow)
+            ->selectRaw('DATE(created_at) as view_date, COUNT(*) as total_views, COUNT(DISTINCT ip_address) as unique_visitors')
+            ->groupByRaw('DATE(created_at)')
+            ->get()
+            ->keyBy('view_date');
+
         $dates          = [];
         $viewsData      = [];
         $uniqueData     = [];
 
         for ($i = 6; $i >= 0; $i--) {
             $date = now()->subDays($i)->format('Y-m-d');
+            $row = $dailyStats->get($date);
             $dates[]      = date('d M', strtotime($date));
-            
-            $viewsData[]  = PageView::where('organization_id', $orgId)
-                ->whereDate('created_at', $date)
-                ->count();
-
-            $uniqueData[] = PageView::where('organization_id', $orgId)
-                ->whereDate('created_at', $date)
-                ->distinct('ip_address')
-                ->count('ip_address');
+            $viewsData[]  = (int) ($row->total_views ?? 0);
+            $uniqueData[] = (int) ($row->unique_visitors ?? 0);
         }
 
         $responseData = [

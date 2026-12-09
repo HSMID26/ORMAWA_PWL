@@ -9,6 +9,11 @@ class CommitteeWebController extends Controller
 {
     public function index(Request $request)
     {
+        $user = auth()->user();
+        if (!$user || (!$user->hasRole('Super Admin') && !$user->can('structure.view'))) {
+            abort(403, 'Unauthorized. Anda tidak memiliki izin untuk melihat struktur pengurus.');
+        }
+
         $selectedPeriod = $request->query('period');
 
         $query = Committee::query();

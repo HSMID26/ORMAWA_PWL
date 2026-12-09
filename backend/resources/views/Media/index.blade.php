@@ -449,10 +449,21 @@
             const modal = document.getElementById('media-detail-modal');
             const previewContainer = document.getElementById('modal-preview-container');
 
+            previewContainer.textContent = '';
             if (media.is_video) {
-                previewContainer.innerHTML = `<video src="${media.url}" class="max-h-[70vh] max-w-full rounded-lg shadow" controls autoplay muted></video>`;
+                const videoEl = document.createElement('video');
+                videoEl.src = media.url;
+                videoEl.className = 'max-h-[70vh] max-w-full rounded-lg shadow';
+                videoEl.controls = true;
+                videoEl.autoplay = true;
+                videoEl.muted = true;
+                previewContainer.appendChild(videoEl);
             } else {
-                previewContainer.innerHTML = `<img src="${media.url}" alt="${media.filename}" class="max-h-[70vh] max-w-full object-contain rounded-lg shadow">`;
+                const imgEl = document.createElement('img');
+                imgEl.src = media.url;
+                imgEl.alt = media.filename || '';
+                imgEl.className = 'max-h-[70vh] max-w-full object-contain rounded-lg shadow';
+                previewContainer.appendChild(imgEl);
             }
 
             document.getElementById('modal-filename').innerText = media.filename;

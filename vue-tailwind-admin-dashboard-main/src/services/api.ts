@@ -24,11 +24,17 @@ api.interceptors.response.use(
   (response) => response,
   (error: AxiosError) => {
     const status = error.response?.status
-    let message = (error.response?.data as { message?: string })?.message || error.message
+    const serverData = error.response?.data as { message?: string; errors?: Record<string, string[]> } | undefined
+    const serverMessage = serverData?.message
+    let message = serverMessage || error.message
 
     if (status === 401) {
-      const isLoginRequest = error.config?.url?.includes('/login')
-      if (!isLoginRequest) {
+      const reqUrl = error.config?.url || ''
+      const isAuthActionRequest =
+        reqUrl.includes('/login') ||
+        reqUrl.includes('/mfa/verify') ||
+        reqUrl.includes('/password')
+      if (!isAuthActionRequest) {
         localStorage.removeItem('auth_token')
         localStorage.removeItem('auth_user')
         localStorage.removeItem('auth_role')
@@ -39,24 +45,24 @@ api.interceptors.response.use(
         message = 'Sesi Anda telah berakhir. Silakan login kembali.'
       }
     } else if (status === 403) {
-      message = 'Anda tidak memiliki izin untuk melakukan tindakan ini.'
+      message = serverMessage || 'Anda tidak memiliki izin untuk melakukan tindakan ini.'
     } else if (status === 404) {
-      message = 'Data tidak ditemukan.'
+      message = serverMessage || 'Data tidak ditemukan.'
     } else if (status === 422) {
-      // For 422, we will let the components extract the field validation errors.
-      // But we can set a fallback message.
-      message = 'Data yang dikirim tidak valid.'
+      message = serverMessage || 'Data yang dikirim tidak valid.'
     } else if (status === 500) {
       message = 'Terjadi kesalahan pada server.'
     } else if (!status) {
       message = 'Tidak dapat terhubung ke server.'
     }
 
+    // Pertahankan properti `response` agar seluruh view yang membaca `error.response?.data` tetap berfungsi (AUD-C12)
     return Promise.reject({
       status,
       message,
-      errors: (error.response?.data as { errors?: Record<string, string[]> })?.errors,
+      errors: serverData?.errors,
       data: error.response?.data,
+      response: error.response,
     })
   },
 )

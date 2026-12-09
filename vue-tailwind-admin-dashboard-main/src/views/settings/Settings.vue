@@ -329,11 +329,14 @@
                   <div class="flex flex-col sm:flex-row items-center gap-4 bg-gray-50 dark:bg-gray-800/60 p-4 rounded-xl border border-gray-200 dark:border-gray-700">
                     <div class="bg-white p-2 rounded-lg border border-gray-200 shadow-2xs shrink-0 flex items-center justify-center">
                       <img
-                        :src="'https://quickchart.io/qr?text=' + encodeURIComponent(mfaSetupData.otpauth_url) + '&size=140&ecLevel=M'"
+                        v-if="mfaQrDataUrl"
+                        :src="mfaQrDataUrl"
                         alt="QR Code MFA"
                         class="w-32 h-32 object-contain"
-                        @error="handleQrError"
                       />
+                      <div v-else class="w-32 h-32 flex items-center justify-center text-[11px] text-gray-400 text-center px-2">
+                        Membuat QR Code lokal...
+                      </div>
                     </div>
                     <div class="space-y-2 text-center sm:text-left flex-1 min-w-0">
                       <p class="text-[11px] text-gray-500 dark:text-gray-400 font-medium">Jika tidak dapat memindai, masukkan Kunci Manual (Setup Key) berikut:</p>
@@ -528,6 +531,7 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed } from 'vue'
+import QRCode from 'qrcode'
 import { useAuthStore } from '@/stores/auth'
 import { authService } from '@/services/authService'
 import type { MfaSetupResponse } from '@/types/api'
@@ -557,6 +561,7 @@ const isTwoFactorEnabled = computed(() => !!authStore.user?.two_factor_enabled)
 // MFA Setup & Management State
 const isMfaSettingUp = ref(false)
 const mfaSetupData = ref<MfaSetupResponse | null>(null)
+const mfaQrDataUrl = ref('')
 const mfaConfirmCode = ref('')
 const mfaConfirmError = ref('')
 const isMfaConfirming = ref(false)
@@ -573,12 +578,22 @@ const isActionLoading = ref(false)
 const startMfaSetup = async () => {
   isMfaSettingUp.value = true
   mfaConfirmError.value = ''
+  mfaQrDataUrl.value = ''
   try {
     const data = await authService.setupMfa()
     mfaSetupData.value = data
-  } catch (err: any) {
+    if (data.otpauth_url) {
+      // Generate QR strictly client-side so TOTP secret is never sent to external servers
+      mfaQrDataUrl.value = await QRCode.toDataURL(data.otpauth_url, {
+        width: 160,
+        margin: 1,
+        errorCorrectionLevel: 'M',
+      })
+    }
+  } catch (err: unknown) {
+    const apiErr = err as { data?: { message?: string }; message?: string }
     statusType.value = 'error'
-    statusMessage.value = err?.data?.message || err?.message || 'Gagal memulai penyiapan 2FA.'
+    statusMessage.value = apiErr?.data?.message || apiErr?.message || 'Gagal memulai penyiapan 2FA.'
   } finally {
     isMfaSettingUp.value = false
   }
@@ -586,17 +601,11 @@ const startMfaSetup = async () => {
 
 const cancelMfaSetup = () => {
   mfaSetupData.value = null
+  mfaQrDataUrl.value = ''
   mfaConfirmCode.value = ''
   mfaConfirmError.value = ''
   copiedSecret.value = false
   copiedCodes.value = false
-}
-
-const handleQrError = (event: Event) => {
-  const target = event.target as HTMLImageElement | null
-  if (target && mfaSetupData.value?.otpauth_url) {
-    target.src = `https://api.qrserver.com/v1/create-qr-code/?size=140x140&margin=0&data=${encodeURIComponent(mfaSetupData.value.otpauth_url)}`
-  }
 }
 
 const handleConfirmMfa = async () => {

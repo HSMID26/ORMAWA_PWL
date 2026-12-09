@@ -93,8 +93,18 @@ class ActivityController extends Controller
 
         $activity = Activity::withoutGlobalScopes()->findOrFail($id);
 
+        // Contributor ownership & published immutability guard
+        if ($user->hasRole('Kontributor')) {
+            if ($activity->user_id !== $user->id) {
+                abort(403, 'Unauthorized. Kontributor hanya dapat mengubah agenda miliknya sendiri.');
+            }
+            if ($activity->status === 'published') {
+                abort(403, 'Unauthorized. Agenda yang sudah dipublikasikan tidak dapat diubah oleh Kontributor.');
+            }
+        }
+
         // Strict Tenant Isolation
-        if (!$user->hasRole('Super Admin') && $activity->organization_id !== $user->organization_id) {
+        if (!$user->hasRole('Super Admin') && (int)$activity->organization_id !== (int)$user->organization_id) {
             abort(403, 'Unauthorized. Anda tidak dapat mengubah agenda organisasi lain.');
         }
 
@@ -113,7 +123,7 @@ class ActivityController extends Controller
 
             $canPublish = $user->hasRole('Super Admin') || $user->can('agenda.publish');
             abort_if($newStatus === 'revision_requested' && !$canPublish, 403, 'Anda tidak memiliki izin untuk meminta revisi agenda.');
-            if (in_array($newStatus, ['published', 'rejected', 'revision_requested']) && !$canPublish) {
+            if (!$canPublish && ($activity->status === 'published' || in_array($newStatus, ['published', 'rejected', 'revision_requested']))) {
                 $newStatus = $activity->status;
             }
             $data['status'] = $newStatus;
@@ -157,8 +167,14 @@ class ActivityController extends Controller
 
         $activity = Activity::withoutGlobalScopes()->findOrFail($id);
 
+        if ($user->hasRole('Kontributor')) {
+            if ($activity->user_id !== $user->id || $activity->status === 'published') {
+                abort(403, 'Unauthorized. Kontributor hanya dapat menghapus agenda draft miliknya sendiri.');
+            }
+        }
+
         // Strict Tenant Isolation
-        if (!$user->hasRole('Super Admin') && $activity->organization_id !== $user->organization_id) {
+        if (!$user->hasRole('Super Admin') && (int)$activity->organization_id !== (int)$user->organization_id) {
             abort(403, 'Unauthorized. Anda tidak dapat menghapus agenda organisasi lain.');
         }
 

@@ -28,6 +28,7 @@ return new class extends Migration
 
     public function down(): void
     {
-        Schema::dropIfExists('activities');
+        // AUD-C10: tabel activities dimiliki migration 2026_08_05_071350; migration duplikat ini
+        // hanya membuat tabel bila belum ada, sehingga rollback-nya tidak boleh menghapus data produksi.
     }
 };

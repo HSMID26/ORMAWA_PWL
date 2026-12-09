@@ -154,10 +154,30 @@ class Organization extends Model
         $tz = config('app.timezone', 'Asia/Jakarta');
         $today = now($tz)->toDateString();
 
-        // 1. Cari periode aktif/berjalan yang rentang tanggalnya melingkupi hari ini
+        // 1. Cari periode aktif/berjalan yang rentang tanggalnya melingkupi hari ini (AUD-H15: hormati status expired)
+        if ($this->relationLoaded('periods')) {
+            $loaded = $this->periods
+                ->filter(fn ($p) => !in_array($p->status, ['rejected', 'pending', 'expired'], true))
+                ->sortByDesc('start_date');
+
+            $ongoingLoaded = $loaded->first(function ($p) use ($today) {
+                $start = $p->start_date?->toDateString();
+                $end = $p->end_date?->toDateString();
+                return (!$start || $start <= $today) && (!$end || $end >= $today);
+            });
+
+            if ($ongoingLoaded) {
+                return $ongoingLoaded;
+            }
+
+            return $this->periods
+                ->where('status', 'active')
+                ->sortByDesc('end_date')
+                ->first();
+        }
+
         $ongoing = $this->periods()
-            ->where('status', '!=', 'rejected')
-            ->where('status', '!=', 'pending')
+            ->whereNotIn('status', ['rejected', 'pending', 'expired'])
             ->whereDate('start_date', '<=', $today)
             ->whereDate('end_date', '>=', $today)
             ->latest('start_date')

@@ -348,7 +348,7 @@
             <a
               :href="formatUrl(activePlatformSettings.footerWebsite || 'https://iti.ac.id')"
               target="_blank"
-              rel="noopener"
+              rel="noopener noreferrer"
               class="text-[#ABC7FF] hover:text-white transition duration-150 font-semibold inline-flex items-center gap-1"
             >
               Situs Resmi ITI &rarr;
@@ -386,6 +386,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { resolveImageUrl } from '@/utils/imageUrl'
+import { safeExternalUrl } from '@/utils/sanitize'
 import { publicService } from '@/services/publicService'
 import type { PublicOrganization, PlatformSettings } from '@/types/public'
 import {
@@ -494,8 +495,8 @@ const platformWhatsappUrl = computed(() => {
 
 const formatUrl = (url?: string | null) => {
   if (!url) return '#'
-  if (url.startsWith('http://') || url.startsWith('https://')) return url
-  return `https://${url}`
+  const safe = safeExternalUrl(url)
+  return safe || '#'
 }
 
 onMounted(async () => {

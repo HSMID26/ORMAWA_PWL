@@ -21,7 +21,15 @@ class UserWebController extends Controller
     {
         /** @var User $currentUser */
         $currentUser = Auth::user();
-        $isSuperAdmin = $currentUser->hasRole('Super Admin');
+        $isSuperAdmin = $currentUser && $currentUser->hasRole('Super Admin');
+
+        if (!$currentUser || (!$isSuperAdmin && !$currentUser->can('users.view') && !$currentUser->can('users.manage'))) {
+            abort(403, 'Unauthorized. Anda tidak memiliki izin untuk melihat daftar pengguna.');
+        }
+
+        if (!$isSuperAdmin && !$currentUser->organization_id) {
+            abort(403, 'Unauthorized. Akun Anda tidak terhubung dengan organisasi.');
+        }
 
         $query = User::with(['organization', 'roles']);
 
@@ -68,11 +76,19 @@ class UserWebController extends Controller
     {
         /** @var User $currentUser */
         $currentUser = Auth::user();
-        $isSuperAdmin = $currentUser->hasRole('Super Admin');
+        $isSuperAdmin = $currentUser && $currentUser->hasRole('Super Admin');
 
-        $allowedRoles = $isSuperAdmin 
+        if (!$currentUser || (!$isSuperAdmin && !$currentUser->can('users.manage'))) {
+            abort(403, 'Unauthorized. Anda tidak memiliki izin untuk menambah pengguna.');
+        }
+
+        if (!$isSuperAdmin && !$currentUser->organization_id) {
+            abort(403, 'Unauthorized. Akun Anda tidak terhubung dengan organisasi.');
+        }
+
+        $allowedRoles = $isSuperAdmin
             ? ['Super Admin', 'Admin Organisasi', 'Editor', 'Kontributor']
-            : ['Admin Organisasi', 'Editor', 'Kontributor'];
+            : ['Editor', 'Kontributor'];
 
         $validated = $request->validate([
             'name'            => 'required|string|max:255',
@@ -117,16 +133,31 @@ class UserWebController extends Controller
     {
         /** @var User $currentUser */
         $currentUser = Auth::user();
-        $isSuperAdmin = $currentUser->hasRole('Super Admin');
+        $isSuperAdmin = $currentUser && $currentUser->hasRole('Super Admin');
 
-        // Mencegah Admin Org mengubah akun milik organisasi lain
-        if (!$isSuperAdmin && $user->organization_id !== $currentUser->organization_id) {
-            abort(403, 'Anda tidak memiliki akses untuk mengubah akun ini.');
+        if (!$currentUser || (!$isSuperAdmin && !$currentUser->can('users.manage'))) {
+            abort(403, 'Unauthorized. Anda tidak memiliki izin untuk mengubah akun pengguna.');
         }
 
-        $allowedRoles = $isSuperAdmin 
+        // Mencegah non-Super Admin mengubah akun luar org, Super Admin, atau Admin Organisasi lain
+        if (!$isSuperAdmin) {
+            if (!$currentUser->organization_id || (int)$user->organization_id !== (int)$currentUser->organization_id) {
+                abort(403, 'Anda tidak memiliki akses untuk mengubah akun di luar organisasi Anda.');
+            }
+            if ($user->hasRole('Super Admin')) {
+                abort(403, 'Anda tidak memiliki akses untuk mengubah akun Super Admin.');
+            }
+            if ($user->hasRole('Admin Organisasi') && $user->id !== $currentUser->id) {
+                abort(403, 'Anda tidak memiliki akses untuk mengubah akun Admin Organisasi lain.');
+            }
+        }
+
+        $targetIsAdminOrg = $user->hasRole('Admin Organisasi');
+        $allowedRoles = $isSuperAdmin
             ? ['Super Admin', 'Admin Organisasi', 'Editor', 'Kontributor']
-            : ['Admin Organisasi', 'Editor', 'Kontributor'];
+            : ($targetIsAdminOrg && $user->id === $currentUser->id
+                ? ['Admin Organisasi']
+                : ['Editor', 'Kontributor']);
 
         $validated = $request->validate([
             'name'            => 'required|string|max:255',
@@ -164,6 +195,11 @@ class UserWebController extends Controller
         $user->update($updateData);
         $user->syncRoles([$validated['role']]);
 
+        // Revoke Sanctum API tokens when password changed or account deactivated
+        if (!empty($validated['password']) || $validated['status'] === 'inactive') {
+            $user->tokens()->delete();
+        }
+
         // Notifikasi jika status berubah
         if ($oldStatus !== $validated['status']) {
             $statusTitle = $validated['status'] === 'active' ? 'Akun Anda Diaktifkan Kembali' : 'Akun Anda Dinonaktifkan';
@@ -194,6 +230,11 @@ class UserWebController extends Controller
     {
         /** @var User $currentUser */
         $currentUser = Auth::user();
+        $isSuperAdmin = $currentUser && $currentUser->hasRole('Super Admin');
+
+        if (!$currentUser || (!$isSuperAdmin && !$currentUser->can('users.manage'))) {
+            abort(403, 'Unauthorized. Anda tidak memiliki izin untuk mengubah status akun.');
+        }
 
         if ($user->id === $currentUser->id) {
             if (request()->wantsJson()) {
@@ -202,13 +243,19 @@ class UserWebController extends Controller
             return redirect()->back()->with('error', 'Anda tidak dapat menonaktifkan akun Anda sendiri!');
         }
 
-        // Mencegah Admin Org mengubah akun organisasi lain
-        if (!$currentUser->hasRole('Super Admin') && $user->organization_id !== $currentUser->organization_id) {
-            abort(403, 'Akses ditolak.');
+        // Mencegah non-Super Admin mengubah akun luar org, Super Admin, atau Admin Organisasi lain
+        if (!$isSuperAdmin) {
+            if (!$currentUser->organization_id || (int)$user->organization_id !== (int)$currentUser->organization_id || $user->hasRole('Super Admin') || $user->hasRole('Admin Organisasi')) {
+                abort(403, 'Akses ditolak.');
+            }
         }
 
         $newStatus = $user->status === 'active' ? 'inactive' : 'active';
         $user->update(['status' => $newStatus]);
+
+        if ($newStatus === 'inactive') {
+            $user->tokens()->delete();
+        }
 
         $statusTitle = $newStatus === 'active' ? 'Akun Diaktifkan' : 'Akun Dinonaktifkan';
         $statusMessage = $newStatus === 'active' 
@@ -236,6 +283,11 @@ class UserWebController extends Controller
     {
         /** @var User $currentUser */
         $currentUser = Auth::user();
+        $isSuperAdmin = $currentUser && $currentUser->hasRole('Super Admin');
+
+        if (!$currentUser || (!$isSuperAdmin && !$currentUser->can('users.manage'))) {
+            abort(403, 'Unauthorized. Anda tidak memiliki izin untuk menghapus pengguna.');
+        }
 
         if ($user->id === $currentUser->id) {
             if (request()->wantsJson()) {
@@ -244,8 +296,19 @@ class UserWebController extends Controller
             return redirect()->back()->with('error', 'Anda tidak dapat menghapus akun Anda sendiri!');
         }
 
-        if (!$currentUser->hasRole('Super Admin') && $user->organization_id !== $currentUser->organization_id) {
-            abort(403, 'Akses ditolak.');
+        if ($user->hasRole('Super Admin')) {
+            $otherSuperAdmins = User::whereHas('roles', fn ($q) => $q->where('name', 'Super Admin'))
+                ->where('id', '!=', $user->id)
+                ->count();
+            if ($otherSuperAdmins === 0) {
+                abort(422, 'Tidak dapat menghapus satu-satunya Super Admin yang tersisa.');
+            }
+        }
+
+        if (!$isSuperAdmin) {
+            if (!$currentUser->organization_id || (int)$user->organization_id !== (int)$currentUser->organization_id || $user->hasRole('Super Admin') || $user->hasRole('Admin Organisasi')) {
+                abort(403, 'Akses ditolak.');
+            }
         }
 
         $userName = $user->name;

@@ -6,12 +6,11 @@ use App\Http\Controllers\Controller;
 use App\Models\Media;
 use App\Models\Post;
 use App\Services\ActivityLogService;
+use App\Services\SecureFileUploadService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Storage;
-use Intervention\Image\ImageManager;
-use Intervention\Image\Drivers\Gd\Driver;
-use Intervention\Image\Encoders\WebpEncoder;
+use Illuminate\Validation\ValidationException;
 
 class MediaController extends Controller
 {
@@ -69,7 +68,37 @@ class MediaController extends Controller
             });
         }
 
-        $mediaList = $query->get()->map(function ($item) {
+        $mediaItems = $query->get();
+
+        // Batch-load posts sekali saja untuk menghilangkan 2N LIKE query pada posts.konten (AUD-H12)
+        $orgIds = $mediaItems->pluck('organization_id')->filter()->unique()->values()->all();
+        $postsByOrg = empty($orgIds)
+            ? collect()
+            : \App\Models\Post::withoutGlobalScopes()
+                ->whereIn('organization_id', $orgIds)
+                ->select(['id', 'organization_id', 'judul', 'status', 'cover_image', 'konten'])
+                ->get()
+                ->groupBy('organization_id');
+
+        $mediaList = $mediaItems->map(function ($item) use ($postsByOrg) {
+            $path = $item->path;
+            $usedInArticles = [];
+            if (!empty($path)) {
+                $orgPosts = $postsByOrg->get($item->organization_id, collect());
+                foreach ($orgPosts as $post) {
+                    if (
+                        ($post->cover_image && str_contains($post->cover_image, $path)) ||
+                        ($post->konten && str_contains($post->konten, $path))
+                    ) {
+                        $usedInArticles[] = [
+                            'id'     => $post->id,
+                            'judul'  => $post->judul,
+                            'status' => $post->status,
+                        ];
+                    }
+                }
+            }
+
             return [
                 'id'                      => $item->id,
                 'organization_id'         => $item->organization_id,
@@ -94,8 +123,8 @@ class MediaController extends Controller
                 'is_image'                => $item->is_image,
                 'is_video'                => $item->is_video,
                 'uploader'                => $item->user->name ?? 'System',
-                'used_in_articles'        => $item->used_in_articles,
-                'used_count'              => count($item->used_in_articles),
+                'used_in_articles'        => $usedInArticles,
+                'used_count'              => count($usedInArticles),
                 'organization'            => $item->organization ? [
                     'id'        => $item->organization->id,
                     'nama'      => $item->organization->nama,
@@ -138,7 +167,17 @@ class MediaController extends Controller
             ], 422);
         }
 
-        // Validate that all files are valid image/media files and within size limits
+        if (count($files) > SecureFileUploadService::MAX_BATCH_FILES) {
+            return response()->json([
+                'status'  => 'error',
+                'message' => 'Maksimal ' . SecureFileUploadService::MAX_BATCH_FILES . ' berkas dapat diunggah sekaligus.',
+                'errors'  => [
+                    'image' => ['Maksimal ' . SecureFileUploadService::MAX_BATCH_FILES . ' berkas per unggahan.'],
+                ],
+            ], 422);
+        }
+
+        // Pre-validate every file strictly using MIME & extension allowlists (no SVG, no executables, no polyglots)
         foreach ($files as $file) {
             if (!$file || !$file->isValid()) {
                 return response()->json([
@@ -150,19 +189,25 @@ class MediaController extends Controller
                 ], 422);
             }
 
-            $mime = $file->getMimeType() ?: '';
-            if (!str_starts_with($mime, 'image/') && !str_starts_with($mime, 'video/')) {
+            $mime = strtolower((string) ($file->getMimeType() ?: ''));
+            $ext = strtolower($file->getClientOriginalExtension());
+            $isAllowedImage = array_key_exists($mime, SecureFileUploadService::ALLOWED_IMAGE_MIMES)
+                && in_array($ext, SecureFileUploadService::ALLOWED_IMAGE_EXTENSIONS, true);
+            $isAllowedVideo = array_key_exists($mime, SecureFileUploadService::ALLOWED_VIDEO_MIMES)
+                && ($ext === '' || $ext === SecureFileUploadService::ALLOWED_VIDEO_MIMES[$mime]);
+
+            if (!$isAllowedImage && !$isAllowedVideo) {
                 return response()->json([
                     'status'  => 'error',
                     'message' => 'File yang diunggah harus berupa foto atau gambar.',
                     'errors'  => [
-                        'image' => ['File yang diunggah harus berupa foto atau gambar (JPG, PNG, WebP, AVIF).']
+                        'image' => ['File yang diunggah harus berupa foto/gambar (JPG, PNG, WebP, GIF) atau video (MP4, WebM, MOV) yang valid. SVG dan berkas skrip ditolak.']
                     ]
                 ], 422);
             }
 
             // Batas ukuran berkas maksimal 5 MB (5120 KB)
-            if ($file->getSize() > 5 * 1024 * 1024) {
+            if ($file->getSize() > SecureFileUploadService::MAX_IMAGE_BYTES) {
                 return response()->json([
                     'status'  => 'error',
                     'message' => 'Ukuran file tidak boleh melebihi 5 MB.',
@@ -185,41 +230,38 @@ class MediaController extends Controller
         foreach ($files as $file) {
             if (!$file || !$file->isValid()) continue;
 
-            $mimeType = $file->getMimeType() ?: '';
-            $origName = pathinfo($file->getClientOriginalName(), PATHINFO_FILENAME);
-            $cleanName = preg_replace('/[^a-zA-Z0-9_-]/', '_', $origName);
+            $mimeType = strtolower((string) ($file->getMimeType() ?: ''));
+            $origName = pathinfo(SecureFileUploadService::sanitizeDisplayFilename($file->getClientOriginalName()), PATHINFO_FILENAME);
 
-            if (str_starts_with($mimeType, 'image/')) {
-                // Image Processing & WebP Conversion
-                try {
-                    $manager = new ImageManager(new Driver());
-                    $image = $manager->decode($file->get());
-
-                    // Resize bila resolusi terlalu besar (max width 1920px untuk galeri HD)
-                    if ($image->width() > 1920) {
-                        $image->scale(1920);
-                    }
-
-                    $encoded = $image->encode(new WebpEncoder(80, true));
-                    $filename = $cleanName . '_' . time() . '_' . uniqid() . '.webp';
-                    $path = 'gallery-images/' . $filename;
-
-                    Storage::disk('public')->put($path, (string) $encoded);
-                    $finalMime = 'image/webp';
-                    $finalSize = Storage::disk('public')->size($path);
-                } catch (\Throwable $e) {
-                    $filename = $cleanName . '_' . time() . '.' . $file->getClientOriginalExtension();
-                    $path = $file->storeAs('gallery-images', $filename, 'public');
-                    $finalMime = $mimeType;
-                    $finalSize = $file->getSize();
+            try {
+                if (array_key_exists($mimeType, SecureFileUploadService::ALLOWED_IMAGE_MIMES)) {
+                    $stored = SecureFileUploadService::storeSafeRasterImage(
+                        $file,
+                        'gallery-images',
+                        'image',
+                        SecureFileUploadService::MAX_IMAGE_BYTES
+                    );
+                } else {
+                    $stored = SecureFileUploadService::storeSafeVideo(
+                        $file,
+                        'media-gallery',
+                        'image',
+                        SecureFileUploadService::MAX_IMAGE_BYTES
+                    );
                 }
-            } else {
-                // Video or Document Processing
-                $filename = $cleanName . '_' . time() . '.' . $file->getClientOriginalExtension();
-                $path = $file->storeAs('media-gallery', $filename, 'public');
-                $finalMime = $mimeType;
-                $finalSize = $file->getSize();
+            } catch (ValidationException $e) {
+                $firstError = collect($e->errors())->flatten()->first() ?: 'File yang diunggah tidak valid atau rusak.';
+                return response()->json([
+                    'status'  => 'error',
+                    'message' => $firstError,
+                    'errors'  => ['image' => [$firstError]],
+                ], 422);
             }
+
+            $filename = $stored['filename'];
+            $path = $stored['path'];
+            $finalMime = $stored['mime_type'];
+            $finalSize = $stored['size'];
 
             $name = $request->title ?: ($request->name ?: $origName);
 
@@ -301,11 +343,11 @@ class MediaController extends Controller
     {
         $user = $request->user();
         $media = Media::withoutGlobalScopes()->findOrFail($id);
-        $isImage = str_starts_with($media->mime_type ?? '', 'image/');
-        $requiredPerm = $isImage ? 'gallery.update' : 'documents.update';
+        $isVisualMedia = str_starts_with($media->mime_type ?? '', 'image/') || str_starts_with($media->mime_type ?? '', 'video/');
+        $requiredPerm = $isVisualMedia ? 'gallery.update' : 'documents.update';
 
         if (!$user || (!$user->hasRole('Super Admin') && !$user->can($requiredPerm))) {
-            abort(403, 'Unauthorized. Anda tidak memiliki izin untuk mengubah ' . ($isImage ? 'galeri foto / media library.' : 'dokumen.'));
+            abort(403, 'Unauthorized. Anda tidak memiliki izin untuk mengubah ' . ($isVisualMedia ? 'galeri foto / media library.' : 'dokumen.'));
         }
 
         // Strict Tenant Isolation
@@ -340,11 +382,27 @@ class MediaController extends Controller
         if ($request->has('category')) {
             $updateData['category'] = $request->category;
         }
+        $previousVisibility = $media->visibility ?? 'public';
         if ($request->has('visibility')) {
             $updateData['visibility'] = $request->visibility;
         }
         if ($request->has('is_published_to_gallery')) {
             $updateData['is_published_to_gallery'] = $request->boolean('is_published_to_gallery');
+        }
+
+        // Move document between private `local` disk and `public` disk when visibility changes
+        if (
+            !$isVisualMedia &&
+            isset($updateData['visibility']) &&
+            $updateData['visibility'] !== $previousVisibility &&
+            SecureFileUploadService::isSafeRelativePath($media->path)
+        ) {
+            $sourceDisk = $previousVisibility === 'internal' ? 'local' : 'public';
+            $targetDisk = $updateData['visibility'] === 'internal' ? 'local' : 'public';
+            if (Storage::disk($sourceDisk)->exists($media->path)) {
+                Storage::disk($targetDisk)->put($media->path, Storage::disk($sourceDisk)->get($media->path));
+                Storage::disk($sourceDisk)->delete($media->path);
+            }
         }
 
         $media->update($updateData);
@@ -393,11 +451,11 @@ class MediaController extends Controller
     {
         $user = $request->user();
         $media = Media::withoutGlobalScopes()->findOrFail($id);
-        $isImage = str_starts_with($media->mime_type ?? '', 'image/');
-        $requiredPerm = $isImage ? 'gallery.delete' : 'documents.delete';
+        $isVisualMedia = str_starts_with($media->mime_type ?? '', 'image/') || str_starts_with($media->mime_type ?? '', 'video/');
+        $requiredPerm = $isVisualMedia ? 'gallery.delete' : 'documents.delete';
 
         if (!$user || (!$user->hasRole('Super Admin') && !$user->can($requiredPerm))) {
-            abort(403, 'Unauthorized. Anda tidak memiliki izin untuk menghapus ' . ($isImage ? 'galeri foto / media library.' : 'dokumen.'));
+            abort(403, 'Unauthorized. Anda tidak memiliki izin untuk menghapus ' . ($isVisualMedia ? 'galeri foto / media library.' : 'dokumen.'));
         }
 
         // Strict Tenant Isolation
@@ -422,9 +480,11 @@ class MediaController extends Controller
 
         $fileName = $media->filename;
 
-        // Hapus file fisik di storage jika ada
-        if ($media->path && Storage::disk('public')->exists($media->path)) {
-            Storage::disk('public')->delete($media->path);
+        // Hapus file fisik di storage secara aman (hanya dalam folder diizinkan, tanpa path traversal)
+        $allowedPrefixes = ['gallery-images', 'media-gallery', 'documents'];
+        foreach ($allowedPrefixes as $prefix) {
+            SecureFileUploadService::safeDeleteDiskPath($media->path, $prefix, 'public');
+            SecureFileUploadService::safeDeleteDiskPath($media->path, $prefix, 'local');
         }
 
         // Hapus record di database
@@ -447,7 +507,8 @@ class MediaController extends Controller
         }
 
         $query = Media::with(['user:id,name', 'organization:id,nama,subdomain'])
-            ->where('mime_type', 'not like', 'image/%');
+            ->where('mime_type', 'not like', 'image/%')
+            ->where('mime_type', 'not like', 'video/%');
 
         if (!$user->hasRole('Super Admin')) {
             $query->where('organization_id', $user->organization_id);
@@ -512,10 +573,8 @@ class MediaController extends Controller
             'visibility' => 'nullable|in:public,internal',
         ]);
 
-        $file = $request->file('file');
-        $filename = $file->getClientOriginalName();
-        $storedName = time() . '_' . preg_replace('/[^a-zA-Z0-9_.-]/', '_', $filename);
-        $path = $file->storeAs('documents', $storedName, 'public');
+        $visibility = $request->input('visibility', 'public') ?: 'public';
+        $stored = SecureFileUploadService::storeSafeDocument($request->file('file'), $visibility, 'file');
 
         $orgId = $user->organization_id;
         if ($user->hasRole('Super Admin') && $request->filled('organization_id')) {
@@ -526,12 +585,12 @@ class MediaController extends Controller
             'organization_id' => $orgId,
             'user_id'         => $user->id,
             'name'            => $request->name,
-            'filename'        => $filename,
-            'path'            => $path,
-            'mime_type'       => $file->getMimeType(),
-            'size'            => $file->getSize(),
+            'filename'        => $stored['display_filename'],
+            'path'            => $stored['path'],
+            'mime_type'       => $stored['mime_type'],
+            'size'            => $stored['size'],
             'category'        => $request->category ?? 'Dokumen Resmi',
-            'visibility'      => $request->visibility ?? 'public',
+            'visibility'      => $visibility,
         ]);
 
         ActivityLogService::log('create', 'document', "Mengunggah dokumen baru: {$request->name}");
@@ -551,5 +610,43 @@ class MediaController extends Controller
                 'visibility'   => $media->visibility,
             ]
         ], 201, [], JSON_UNESCAPED_SLASHES);
+    }
+
+    // 8. Authenticated Tenant-Checked Document Download (supports private `internal` documents on `local` disk)
+    public function downloadDocument(Request $request, string $id)
+    {
+        $user = $request->user();
+        if (!$user || (!$user->hasRole('Super Admin') && !$user->can('documents.view'))) {
+            abort(403, 'Unauthorized. Anda tidak memiliki izin untuk mengunduh dokumen.');
+        }
+
+        $doc = Media::withoutGlobalScopes()
+            ->where('mime_type', 'not like', 'image/%')
+            ->where('mime_type', 'not like', 'video/%')
+            ->findOrFail($id);
+
+        if (!$user->hasRole('Super Admin') && (int) $doc->organization_id !== (int) $user->organization_id) {
+            abort(403, 'Unauthorized. Anda tidak dapat mengunduh dokumen milik organisasi lain.');
+        }
+
+        if (!SecureFileUploadService::isSafeRelativePath($doc->path)) {
+            abort(404, 'Berkas fisik dokumen tidak valid.');
+        }
+
+        $primaryDisk = $doc->visibility === 'internal' ? 'local' : 'public';
+        $fallbackDisk = $primaryDisk === 'local' ? 'public' : 'local';
+
+        $diskToUse = Storage::disk($primaryDisk)->exists($doc->path)
+            ? $primaryDisk
+            : (Storage::disk($fallbackDisk)->exists($doc->path) ? $fallbackDisk : null);
+
+        if ($diskToUse === null) {
+            abort(404, 'Berkas fisik dokumen tidak ditemukan di server.');
+        }
+
+        $safeFilename = SecureFileUploadService::sanitizeDisplayFilename((string) $doc->filename);
+        $headers = $doc->mime_type ? ['Content-Type' => $doc->mime_type] : [];
+
+        return Storage::disk($diskToUse)->download($doc->path, $safeFilename, $headers);
     }
 }

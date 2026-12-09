@@ -48,6 +48,9 @@ class NewPasswordController extends Controller
                     'remember_token' => Str::random(60),
                 ])->save();
 
+                // Revoke all Sanctum API tokens upon web password reset
+                $user->tokens()->delete();
+
                 event(new PasswordReset($user));
             }
         );

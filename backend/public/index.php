@@ -1,6 +1,8 @@
 <?php
 
-ini_set('upload_tmp_dir', 'C:\temp');
+if (PHP_OS_FAMILY === 'Windows' && is_dir('C:\temp')) {
+    ini_set('upload_tmp_dir', 'C:\temp');
+}
 use Illuminate\Foundation\Application;
 use Illuminate\Http\Request;
 

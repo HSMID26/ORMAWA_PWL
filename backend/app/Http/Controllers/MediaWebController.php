@@ -20,7 +20,9 @@ class MediaWebController extends Controller
 
         /** @var \App\Models\User $user */
         $user = Auth::user();
-        $orgId = $user->organization_id ?? Organization::first()?->id ?? 1;
+        if (!$user || (!$user->hasRole('Super Admin') && !$user->can('gallery.view'))) {
+            abort(403, 'Unauthorized. Anda tidak memiliki izin untuk melihat media library.');
+        }
 
         // Base Query (Trait BelongsToOrganization otomatis mengisolasi per Ormawa)
         $query = Media::with(['user:id,name', 'organization:id,nama']);
@@ -86,6 +88,11 @@ class MediaWebController extends Controller
      */
     public function picker(Request $request)
     {
+        $user = Auth::user();
+        if (!$user || (!$user->hasRole('Super Admin') && !$user->can('gallery.view') && !$user->can('posts.create') && !$user->can('posts.update'))) {
+            abort(403, 'Unauthorized.');
+        }
+
         $search = trim($request->input('q', ''));
         $type   = $request->input('type', 'image');
 
